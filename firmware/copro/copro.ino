@@ -14,7 +14,7 @@
  * Detalle en docs/I2C_PROTOCOL.md.
  *
  * Conexiones (SPEC.md 2.3), todo a 3V3 y GND:
- *   Encoder "Ajustes": CLK 4, DT 5, SW 6     Encoder "Acción": CLK 15, DT 16, SW 7
+ *   Encoder "Ajustes": CLK 4, DT 5, SW 6     Encoder "Acción": CLK 15, DT 16, SW 7     "+" de los encoders: GPIO 17 (Ajustes) y 18 (Acción)
  *   MAX31865: SCK 12, SDI(MOSI) 11, SDO(MISO) 13, CS 10     Zumbador: 2     I2C al panel: SDA 8, SCL 9
  *
  * Consola (USB nativo, 115200): 's' estado, 'b' prueba del zumbador, 'p' pasivo/activo, 'm' silencio, 'V<n>' volumen (0-100), 'l' LED,
@@ -40,6 +40,9 @@
 // ---------------------------------------------------------------- pines
 static const int ENC_A_CLK = 4,  ENC_A_DT = 5,  ENC_A_SW = 6;   // "Ajustes"
 static const int ENC_B_CLK = 15, ENC_B_DT = 16, ENC_B_SW = 7;   // "Acción"
+// Alimentación del "+" de cada KY-040 (sus pull-ups de 10k): salidas a nivel alto, ~0,7 mA cada una.
+// Sin ella, el "+" al aire une CLK, DT y SW por las resistencias y el pulsador salta al girar.
+static const int ENC_A_VCC = 17, ENC_B_VCC = 18;
 static const int PIN_SCK = 12, PIN_MOSI = 11, PIN_MISO = 13, PIN_CS = 10;
 static const int PIN_BUZZER = 2;
 static const int PIN_SDA = 8, PIN_SCL = 9;
@@ -359,6 +362,9 @@ static void print_status() {
 }
 
 void setup() {
+  // Lo primero, para que los encoders tengan sus pull-ups antes de contar nada
+  pinMode(ENC_A_VCC, OUTPUT); digitalWrite(ENC_A_VCC, HIGH);
+  pinMode(ENC_B_VCC, OUTPUT); digitalWrite(ENC_B_VCC, HIGH);
   Serial.begin(115200);
   const uint32_t t0 = millis();
   while (!Serial && millis() - t0 < 1500) delay(10);
