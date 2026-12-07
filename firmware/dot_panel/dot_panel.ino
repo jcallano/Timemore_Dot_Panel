@@ -27,6 +27,12 @@
 #include "rgb_lcd_port.h"
 #include "ble_bridge.h"
 #include "ui_types.h"
+// Núcleo común con el OLED (Timemore_Dot_Core): copia en src/core, se trae con tools/sync_core.ps1
+#include "src/core/selftest.h"
+#include "src/core/pour_guide.h"
+#include "src/core/esp_guide.h"
+#include "src/core/temperature.h"
+#include "src/core/power.h"
 #include <Preferences.h>
 #include "esp_heap_caps.h"
 #include "esp_random.h"
@@ -1218,6 +1224,9 @@ void loop() {
       Serial.printf("[W] volcado de muestras %s\n", g_wdump ? "ACTIVADO" : "desactivado");
     }
     else if (c == 'q') bridge_probe_dot();   // sonda: el tiempo hasta su respuesta mide la cola de la Dot
+    else if (c == 'T') {                     // autotest del núcleo común (src/core, Timemore_Dot_Core)
+      runSelfTests([](const char* line) { Serial.println(line); });
+    }
     else if (c == 'R') { Serial.println("[UI] reinicio"); Serial.flush(); esp_restart(); }   // vacia la cola de la Dot
     else if (c == 'x') {                               // liberar / reconectar la Dot
       if (bridge_scale_released()) { Serial.println("[UI] reconectar Dot"); bridge_reconnect_scale(); }
