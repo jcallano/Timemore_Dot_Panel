@@ -66,7 +66,7 @@ Panel de control físico, independiente y de código abierto para la báscula **
 | 1 | **Waveshare ESP32-S3-Touch-LCD-7B**, versión **con táctil** (variante de tienda "Touch-LCD-7B-U"): ESP32-S3-WROOM-1 **N16R8**, IPS **1024×600**, 235 cd/m², ángulo de 170°, táctil capacitivo GT911, expansor de E/S con **brillo regulable** y **lectura de la tensión de la batería**, cargador CS8501, **salida de 5 V** por PH2.0. Incluye cables PH2.0 y tornillería. | Interfaz, BLE con la Dot y carga de la batería | ✅ **Pedido** (tienda oficial de Waveshare, OMR 15.93 + 6.81 de envío) |
 | 2 | **Espressif ESP32-S3-DevKitC-1** (ESP32-S3-WROOM-1 **N8R8**, revisión v1.1) | Coprocesador: encoders, PT100, zumbador, WiFi/MQTT, almacenamiento | Disponible (la que había quedado libre) |
 | 3 | **2× encoder KY-040 / EC11** con pulsador, y perillas | "Ajustes" y "Acción" | En la caja |
-| 4 | **Módulo zumbador del kit Arduino** (serigrafía "5V"; pasivo o activo por identificar) | Avisos sonoros | En la caja |
+| 4 | **Módulo zumbador del kit Arduino** (serigrafía "5V"; **pasivo**, comprobado el 2026-12-07: da cada tono que se le pide) | Avisos sonoros | En la caja |
 | 5 | **Módulo MAX31865 estándar** (resistencia de referencia de **430 Ω**, para PT100), configurado a **3 hilos** con sus puentes de soldadura | Convertidor de la sonda | ✅ Pedido (OMR 1.76) |
 | 6 | **Sonda PT100 de 3 hilos, 2 × 100 mm** (vaina de acero inox 304/316 de 2 mm de diámetro y 100 mm de largo), cable de silicona o PTFE de 1–1.5 m | Temperatura del líquido. La vaina de 2 mm da la respuesta más rápida (~1–2 s en agua). Con 100 mm la unión con el cable queda fuera del líquido. | ✅ Pedidas **2** (una de repuesto) |
 | 7 | **Conector GX16 de 3 pines** (hembra de panel + macho de cable) | Conectar y desconectar la sonda para lavarla; contactos fiables (importante en una PT100) | ✅ Pedido |
@@ -406,7 +406,7 @@ Los encoders son el control principal durante la preparación, porque funcionan 
 | Batería baja | Tres pitidos graves |
 | Se puede silenciar desde el menú | — |
 
-Si el zumbador del kit resulta ser activo, todos los eventos usan su tono fijo con distintos patrones de duración.
+El zumbador del kit es **pasivo** (comprobado el 2026-12-07), así que cada evento tiene su tono. El coprocesador también admite uno activo (`p` en su consola): entonces todos los eventos usan su tono fijo con distintos patrones de duración.
 
 ### 4.6. Energía
 
