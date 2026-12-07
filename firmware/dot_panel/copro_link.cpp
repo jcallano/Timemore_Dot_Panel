@@ -30,6 +30,8 @@ bool g_tempOk = false;
 uint32_t g_tempMs = 0;
 CoproInfo g_info = {};
 volatile bool g_trace = false;
+volatile int g_volume = -1;             // el del panel (-1: aún no fijado); se manda en cada conexión
+uint8_t g_lastSession = 0;
 
 void add(copro::KnobEvents& a, const copro::KnobEvents& b) {
   a.turn += b.turn; a.press += b.press; a.click += b.click; a.dbl += b.dbl; a.hold += b.hold;
@@ -47,6 +49,7 @@ bool attach() {
 }
 
 void lost() {
+  g_lastSession = 0;
   bool was;
   portENTER_CRITICAL(&g_mux);
   was = g_info.present;
@@ -91,6 +94,17 @@ void link_task(void*) {
       continue;
     }
     fails = 0;
+
+    // Coprocesador nuevo o reiniciado: los ajustes del panel mandan
+    if (s.session != g_lastSession) {
+      g_lastSession = s.session;
+      if (g_volume >= 0) {
+        uint8_t d[2] = {copro::SET_VOLUME, (uint8_t)g_volume};
+        Tx t;
+        t.len = (uint8_t)copro::buildCommand(copro::CMD_SET, d, 2, t.b, sizeof(t.b));
+        if (t.len) xQueueSend(g_txq, &t, 0);
+      }
+    }
 
     copro::KnobEvents ev[2];
     const bool got = g_in.update(s, ev);
@@ -171,6 +185,11 @@ void copro_tone(uint16_t hz, uint16_t ms) {
 void copro_set(uint8_t key, uint8_t value) {
   const uint8_t d[2] = {key, value};
   send(copro::CMD_SET, d, 2);
+}
+void copro_set_volume(uint8_t pct) {
+  if (pct > 100) pct = 100;
+  g_volume = pct;
+  copro_set(copro::SET_VOLUME, pct);
 }
 void copro_info(CoproInfo* out) {
   portENTER_CRITICAL(&g_mux);

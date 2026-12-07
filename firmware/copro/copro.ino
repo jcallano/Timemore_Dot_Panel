@@ -17,7 +17,7 @@
  *   Encoder "Ajustes": CLK 4, DT 5, SW 6     Encoder "Acción": CLK 15, DT 16, SW 7
  *   MAX31865: SCK 12, SDI(MOSI) 11, SDO(MISO) 13, CS 10     Zumbador: 2     I2C al panel: SDA 8, SCL 9
  *
- * Consola (USB nativo, 115200): 's' estado, 'b' prueba del zumbador, 'p' pasivo/activo, 'm' silencio, 'l' LED,
+ * Consola (USB nativo, 115200): 's' estado, 'b' prueba del zumbador, 'p' pasivo/activo, 'm' silencio, 'V<n>' volumen (0-100), 'l' LED,
  * 'T' autotest del núcleo, 'v' traza de lo que pasa por el I2C.
  *
  * Placa: esp32:esp32:esp32s3:USBMode=hwcdc,CDCOnBoot=cdc,FlashSize=8M,PSRAM=opi,PartitionScheme=default_8MB
@@ -104,9 +104,23 @@ static void set_flag(uint8_t f, bool on) {
 static QueueHandle_t g_beepQ;
 struct BeepReq { uint8_t beep; uint16_t hz; uint16_t ms; };
 
+// Volumen del pasivo: el LEDC genera la onda (sin CPU) y su ancho de pulso da el volumen. Al 50 % suena al
+// máximo; la curva es cuadrática porque el oído no es lineal. El activo no tiene volumen.
+static volatile uint8_t g_volume = 100;   // 0-100 %
+static const uint8_t BUZ_BITS = 10;
+
+static uint32_t volume_duty() {
+  const float v = g_volume / 100.0f;
+  const uint32_t half = 1u << (BUZ_BITS - 1);
+  uint32_t d = (uint32_t)lroundf(half * v * v);
+  if (g_volume && d == 0) d = 1;
+  return d;
+}
+
 static void tone_on(uint16_t hz) {
   if (g_buzzerActive) { digitalWrite(PIN_BUZZER, HIGH); return; }
-  ledcWriteTone(PIN_BUZZER, hz);
+  ledcWriteTone(PIN_BUZZER, hz);            // fija la frecuencia (y un 50 %)
+  ledcWrite(PIN_BUZZER, volume_duty());     // el volumen
 }
 static void tone_off() {
   if (g_buzzerActive) { digitalWrite(PIN_BUZZER, LOW); return; }
@@ -119,7 +133,7 @@ static void buzzer_setup() {
     pinMode(PIN_BUZZER, OUTPUT);
     digitalWrite(PIN_BUZZER, LOW);
   } else {
-    ledcAttach(PIN_BUZZER, 2000, 8);
+    ledcAttach(PIN_BUZZER, 2000, BUZ_BITS);
     ledcWriteTone(PIN_BUZZER, 0);
   }
 }
@@ -128,7 +142,7 @@ static void buzzer_task(void *) {
   BeepReq r;
   for (;;) {
     if (xQueueReceive(g_beepQ, &r, portMAX_DELAY) != pdTRUE) continue;
-    if (g_muted) continue;
+    if (g_muted || (!g_buzzerActive && g_volume == 0)) continue;
     if (r.beep == 0) {                          // tono suelto
       tone_on(r.hz); vTaskDelay(pdMS_TO_TICKS(r.ms)); tone_off();
       continue;
@@ -298,6 +312,9 @@ static void apply_command(const copro::Command &c) {
         g_buzzerActive = c.data[1] != 0;
         prefs.putBool("bz_act", g_buzzerActive);
         buzzer_setup();
+      } else if (c.len >= 2 && c.data[0] == copro::SET_VOLUME) {
+        const uint8_t v = c.data[1] > 100 ? 100 : c.data[1];
+        if (v != g_volume) { g_volume = v; prefs.putUChar("vol", v); }
       } else if (c.len >= 2 && c.data[0] == copro::SET_LED) {
         g_ledOn = c.data[1] != 0;
         prefs.putBool("led", g_ledOn);
@@ -336,7 +353,8 @@ static void print_status() {
   else if (s.probeFault) Serial.printf("[COP] MAX31865: fallo 0x%02X (raw %u)\n", s.probeFault, s.rtdRaw);
   else Serial.printf("[COP] PT100 %.2f C (raw %u, %.2f ohm)\n", s.tempCx100 / 100.0f, s.rtdRaw,
                      s.rtdRaw * RTD_REF / 32768.0f);
-  Serial.printf("[COP] zumbador %s%s\n", g_buzzerActive ? "ACTIVO" : "pasivo", g_muted ? ", silenciado" : "");
+  Serial.printf("[COP] zumbador %s%s, volumen %u %%\n", g_buzzerActive ? "ACTIVO" : "pasivo",
+                g_muted ? ", silenciado" : "", g_volume);
   Serial.printf("[COP] LED de diagnostico %s\n", g_ledOn ? "encendido" : "apagado");
 }
 
@@ -350,6 +368,7 @@ void setup() {
   g_buzzerActive = prefs.getBool("bz_act", false);
   g_muted = prefs.getBool("mute", false);
   g_ledOn = prefs.getBool("led", true);
+  g_volume = prefs.getUChar("vol", 100);
   rgbLedWrite(PIN_LED, 0, 0, 0);
 
   g_st.session = (uint8_t)(esp_random() | 1);   // nunca 0: el panel arranca con 0
@@ -392,7 +411,7 @@ void setup() {
     Serial.println("[COP] el esclavo I2C no arranca");
 
   Serial.printf("[COP] sesion %02X, zumbador %s. 's' estado, 'b' prueba del zumbador, 'p' pasivo/activo, "
-                "'m' silencio, 'l' LED, 'T' autotest, 'v' traza I2C\n", g_st.session, g_buzzerActive ? "activo" : "pasivo");
+                "'m' silencio, 'V<n>' volumen, 'l' LED, 'T' autotest, 'v' traza I2C\n", g_st.session, g_buzzerActive ? "activo" : "pasivo");
   beep(copro::BEEP_CLICK);
 }
 
@@ -439,6 +458,13 @@ void loop() {
       g_ledOn = !g_ledOn;
       prefs.putBool("led", g_ledOn);
       Serial.printf("[COP] LED de diagnostico %s\n", g_ledOn ? "encendido" : "apagado");
+    }
+    else if (c == 'V') {                     // V<0-100>: volumen
+      const long v = Serial.parseInt();
+      g_volume = (uint8_t)constrain(v, 0, 100);
+      prefs.putUChar("vol", g_volume);
+      Serial.printf("[COP] volumen %u %%\n", g_volume);
+      beep(copro::BEEP_STEP);
     }
     else if (c == 'T') runSelfTests([](const char *line) { Serial.println(line); });
     else if (c == 'v') { g_trace = !g_trace; Serial.printf("[COP] traza %s\n", g_trace ? "ACTIVADA" : "desactivada"); }

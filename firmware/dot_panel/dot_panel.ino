@@ -85,15 +85,18 @@ struct Cfg {
   float pour_bloom_s;
   float wen_dose, wen_ratio;
   uint8_t bright, layout, debug, auto_start, auto_stop;
+  uint8_t volume;   // zumbador del coprocesador, 0-100 % (versión 2)
 };
-static const uint8_t CFG_VERSION = 1;
+// Versión 1: sin volume. Cabe en el mismo tamaño (el byte de relleno), así que se distingue por la versión.
+static const uint8_t CFG_VERSION = 2;
+static const uint8_t VOLUME_DEFAULT = 60;
 static Cfg cfg;
 static bool cfg_dirty = false;
 static Preferences prefs;
 
 static void cfg_defaults() {
   cfg = Cfg{CFG_VERSION, M_ESP, 18.0f, 2.0f, 15.0f, 16.0f, 30.0f, 30.0f, 18.0f, 2.0f,
-            100, 0, 1, 1, 1};
+            100, 0, 1, 1, 1, VOLUME_DEFAULT};
 }
 static void cfg_load() {
   cfg_defaults();
@@ -101,7 +104,11 @@ static void cfg_load() {
   Cfg tmp;
   size_t n = prefs.getBytes("cfg", &tmp, sizeof(tmp));
   prefs.end();
-  if (n == sizeof(tmp) && tmp.version == CFG_VERSION && tmp.mode <= M_WEN) cfg = tmp;
+  if (n == sizeof(tmp) && tmp.mode <= M_WEN) {
+    if (tmp.version == 1) { tmp.version = CFG_VERSION; tmp.volume = VOLUME_DEFAULT; cfg_dirty = true; }
+    if (tmp.version == CFG_VERSION) cfg = tmp;
+  }
+  if (cfg.volume > 100) cfg.volume = VOLUME_DEFAULT;
 }
 // Escritura en flash solo al salir de una pantalla de ajustes y si hubo cambios.
 static void cfg_save() {
@@ -135,7 +142,7 @@ static uint32_t timer_ms() { return t_acc_ms + (t_state == T_RUN ? millis() - t_
 
 // ================================================================ objetos UI
 static lv_obj_t *scr_main, *scr_menu, *scr_settings, *scr_recipe, *scr_display, *scr_scale,
-                *scr_timer, *scr_update;
+                *scr_timer, *scr_update, *scr_sound;
 static lv_obj_t *cap_w, *cap_t, *cap_r;
 static lv_obj_t *lbl_flow, *lbl_temp, *lbl_tgt;
 static lv_obj_t *lbl_dot, *lbl_app, *lbl_dbg, *lbl_timer_btn;
@@ -1304,15 +1311,59 @@ static void settings_cb(lv_event_t *e) {
     case 1: go(scr_scale); break;
     case 2: go(scr_timer); break;
     case 3: go(scr_update); break;
+    case 4: sound_refresh(); go(scr_sound); break;
   }
 }
 static void build_settings() {
   scr_settings = mk_screen();
   mk_header(scr_settings, "AJUSTES", back_main_cb);
-  mk_btn(scr_settings, 30, 140, 470, 200, &font_bebas_96, "PANTALLA", settings_cb, 0);
-  mk_btn(scr_settings, 524, 140, 470, 200, &font_bebas_96, "B\xC3\x81SCULA", settings_cb, 1);
-  mk_btn(scr_settings, 30, 370, 470, 200, &font_bebas_96, "TIMER", settings_cb, 2);
-  mk_btn(scr_settings, 524, 370, 470, 200, &font_bebas_96, "ACTUALIZAR", settings_cb, 3);
+  mk_btn(scr_settings, 30, 125, 470, 135, &font_bebas_96, "PANTALLA", settings_cb, 0);
+  mk_btn(scr_settings, 524, 125, 470, 135, &font_bebas_96, "B\xC3\x81SCULA", settings_cb, 1);
+  mk_btn(scr_settings, 30, 280, 470, 135, &font_bebas_96, "SONIDO", settings_cb, 4);
+  mk_btn(scr_settings, 524, 280, 470, 135, &font_bebas_96, "TIMER", settings_cb, 2);
+  mk_btn(scr_settings, 30, 435, 470, 135, &font_bebas_96, "ACTUALIZAR", settings_cb, 3);
+}
+
+// --- Sonido: volumen del zumbador del coprocesador
+static lv_obj_t *lbl_vol, *lbl_sound_info;
+static void sound_refresh() {
+  char b[16];
+  snprintf(b, sizeof(b), "%u%%", cfg.volume);
+  lv_label_set_text(lbl_vol, b);
+  CoproInfo i;
+  copro_info(&i);
+  static int shown = -1;   // se refresca cada 500 ms: solo se escribe si cambia
+  if (shown == (int)i.present) return;
+  shown = i.present;
+  lv_label_set_text(lbl_sound_info, i.present ? "COPROCESADOR CONECTADO" : "#FF1744 SIN COPROCESADOR: NO SUENA#");
+}
+static void sound_cb(lv_event_t *e) {
+  switch ((intptr_t)lv_event_get_user_data(e)) {
+    case 0: cfg.volume = cfg.volume >= 10 ? cfg.volume - 10 : 0; break;
+    case 1: cfg.volume = cfg.volume <= 90 ? cfg.volume + 10 : 100; break;
+    case 2: break;   // PROBAR
+  }
+  cfg_dirty = true;
+  copro_set_volume(cfg.volume);
+  copro_beep(copro::BEEP_STEP);   // se oye el volumen nuevo
+  sound_refresh();
+}
+static void build_sound() {
+  scr_sound = mk_screen();
+  mk_header(scr_sound, "SONIDO", back_settings_cb);
+  lv_obj_t *l;
+  l = mk_label(scr_sound, &font_bebas_56, C_WHITE, "VOLUMEN");     lv_obj_set_pos(l, 30, 160);
+  mk_btn(scr_sound, 300, 140, 160, 100, &font_bebas_96, "-", sound_cb, 0);
+  lbl_vol = mk_label(scr_sound, &font_bebas_96, C_YELLOW, "");
+  lv_obj_set_width(lbl_vol, 220);
+  lv_obj_set_style_text_align(lbl_vol, LV_TEXT_ALIGN_CENTER, 0);
+  lv_obj_set_pos(lbl_vol, 470, 140);
+  mk_btn(scr_sound, 700, 140, 160, 100, &font_bebas_96, "+", sound_cb, 1);
+  mk_btn(scr_sound, 300, 280, 330, 100, &font_bebas_56, "PROBAR", sound_cb, 2);
+  lbl_sound_info = mk_label(scr_sound, &font_bebas_56, C_WHITE, "");
+  lv_label_set_recolor(lbl_sound_info, true);
+  lv_obj_set_pos(lbl_sound_info, 30, 440);
+  sound_refresh();
 }
 
 // --- Pantalla: brillo, diseno, depuracion
@@ -1391,7 +1442,10 @@ static void build_scale() {
   lv_obj_set_pos(lbl_scale_info, 30, 130);
   mk_btn(scr_scale, 30, 440, 460, 120, &font_bebas_96, "", scale_cb, 0, &lbl_release_btn);
   mk_btn(scr_scale, 524, 440, 470, 120, &font_bebas_56, "OLVIDAR B\xC3\x81SCULA", scale_cb, 1, &lbl_forget_btn);
-  lv_timer_create([](lv_timer_t *) { if (lv_scr_act() == scr_scale) scale_refresh(); }, 500, NULL);
+  lv_timer_create([](lv_timer_t *) {
+    if (lv_scr_act() == scr_scale) scale_refresh();
+    else if (lv_scr_act() == scr_sound) sound_refresh();
+  }, 500, NULL);
   scale_refresh();
 }
 
@@ -1618,6 +1672,7 @@ static void check_all() {
                     "PUENTE: ACTIVO  \xC2\xB7  BOOKOO_SC_U 3ABE14\nWENDOUGEE: CONECTADA");
   chk_screen(scr_scale, "BASCULA");
   chk_screen(scr_timer, "TIMER");
+  chk_screen(scr_sound, "SONIDO");
   chk_screen(scr_update, "ACTUALIZAR");
   // Restaurar
   cfg = saved;
@@ -1668,6 +1723,7 @@ void setup() {
     build_display();
     build_scale();
     build_timer();
+    build_sound();
     build_update();
     lv_scr_load(scr_main);
     lv_timer_create(data_cb, 10, NULL);
@@ -1682,6 +1738,7 @@ void setup() {
   bridge_set_sample_hook(sample_hook);
   bridge_begin(cfg.mode == M_WEN);
   copro_begin();   // el coprocesador (encoders, PT100, zumbador) por el I2C del táctil
+  copro_set_volume(cfg.volume);
   Serial.printf("[UI] puente iniciado; heap interno libre %u KB (min %u KB)\n",
                 (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
                 (unsigned)(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL) / 1024));
@@ -1767,8 +1824,8 @@ void loop() {
       static int k = 0;
       if (lvgl_port_lock(100)) {
         lv_obj_t *all[] = {scr_main, scr_menu, scr_recipe, scr_settings, scr_display, scr_scale,
-                           scr_timer, scr_update};
-        k = (k + 1) % 8;
+                           scr_timer, scr_update, scr_sound};
+        k = (k + 1) % 9;
         if (all[k] == scr_recipe) build_recipe();
         go(all[k]);
         lvgl_port_unlock();
