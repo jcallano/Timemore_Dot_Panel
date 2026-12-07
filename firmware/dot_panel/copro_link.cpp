@@ -1,0 +1,180 @@
+#include "copro_link.h"
+
+#include <Arduino.h>
+#include <string.h>
+#include "driver/i2c_master.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "i2c.h"
+
+extern DEV_I2C_Port handle;   // el bus del táctil y del expansor (i2c.cpp)
+
+namespace {
+
+constexpr uint32_t PERIOD_MS   = 20;     // lectura del estado
+constexpr uint32_t SEARCH_MS   = 2000;   // sin coprocesador: buscarlo cada 2 s
+constexpr int TIMEOUT_MS       = 10;     // por transacción (el coprocesador estira el reloj al contestar)
+constexpr int MAX_FAILS        = 5;      // lecturas fallidas seguidas para darlo por perdido
+
+i2c_master_dev_handle_t g_dev = nullptr;
+portMUX_TYPE g_mux = portMUX_INITIALIZER_UNLOCKED;
+QueueHandle_t g_txq = nullptr;           // órdenes ya empaquetadas
+struct Tx { uint8_t len; uint8_t b[copro::CMD_MAX]; };
+
+copro::InputTracker g_in;
+copro::KnobEvents g_ev[2];               // acumulados hasta que la interfaz los recoge
+bool g_evPending = false;
+bool g_tempNew = false;
+float g_tempC = 0.0f;
+bool g_tempOk = false;
+uint32_t g_tempMs = 0;
+CoproInfo g_info = {};
+volatile bool g_trace = false;
+
+void add(copro::KnobEvents& a, const copro::KnobEvents& b) {
+  a.turn += b.turn; a.press += b.press; a.click += b.click; a.dbl += b.dbl; a.hold += b.hold;
+}
+
+bool attach() {
+  if (g_dev) return true;
+  if (!handle.bus) return false;
+  if (i2c_master_probe(handle.bus, copro::I2C_ADDR, TIMEOUT_MS) != ESP_OK) return false;
+  i2c_device_config_t cfg = {};
+  cfg.dev_addr_length = I2C_ADDR_BIT_LEN_7;
+  cfg.device_address  = copro::I2C_ADDR;
+  cfg.scl_speed_hz    = 400000;
+  return i2c_master_bus_add_device(handle.bus, &cfg, &g_dev) == ESP_OK;
+}
+
+void lost() {
+  bool was;
+  portENTER_CRITICAL(&g_mux);
+  was = g_info.present;
+  g_info.present = false;
+  portEXIT_CRITICAL(&g_mux);
+  g_in.reset();
+  if (was) Serial.println("[COP] coprocesador perdido");
+}
+
+void link_task(void*) {
+  int fails = 0;
+  uint32_t lastSearch = 0;
+  bool announced = false;
+  for (;;) {
+    vTaskDelay(pdMS_TO_TICKS(PERIOD_MS));
+    if (!g_dev) {
+      if (millis() - lastSearch < SEARCH_MS && lastSearch) continue;
+      lastSearch = millis();
+      if (!attach()) continue;
+    }
+
+    // Órdenes pendientes (pitidos, ajustes)
+    Tx tx;
+    while (xQueueReceive(g_txq, &tx, 0) == pdTRUE) {
+      if (i2c_master_transmit(g_dev, tx.b, tx.len, TIMEOUT_MS) != ESP_OK) {
+        portENTER_CRITICAL(&g_mux); g_info.nacks++; portEXIT_CRITICAL(&g_mux);
+      }
+    }
+
+    // Bloque de estado
+    uint8_t b[copro::STATUS_LEN];
+    const int64_t t0 = esp_timer_get_time();
+    const esp_err_t err = i2c_master_receive(g_dev, b, sizeof(b), TIMEOUT_MS);
+    const uint32_t us = (uint32_t)(esp_timer_get_time() - t0);
+    copro::Status s;
+    const bool ok = err == ESP_OK && copro::unpackStatus(b, sizeof(b), s);
+    if (!ok) {
+      portENTER_CRITICAL(&g_mux);
+      if (err == ESP_OK) g_info.badCrc++; else g_info.nacks++;
+      portEXIT_CRITICAL(&g_mux);
+      if (++fails >= MAX_FAILS) { fails = 0; lost(); announced = false; }
+      continue;
+    }
+    fails = 0;
+
+    copro::KnobEvents ev[2];
+    const bool got = g_in.update(s, ev);
+    const bool tnew = g_in.newTemp(s);
+    portENTER_CRITICAL(&g_mux);
+    g_info.present = true;
+    g_info.flags = s.flags;
+    g_info.probeFault = s.probeFault;
+    g_info.rtdRaw = s.rtdRaw;
+    g_info.reads++;
+    if (us > g_info.maxReadUs) g_info.maxReadUs = us;
+    if (got) { add(g_ev[0], ev[0]); add(g_ev[1], ev[1]); g_evPending = true; }
+    if (tnew) {
+      g_tempNew = true;
+      g_tempC = s.tempCx100 / 100.0f;
+      g_tempOk = (s.flags & copro::F_PROBE_OK) != 0;
+      g_tempMs = millis();
+    }
+    portEXIT_CRITICAL(&g_mux);
+
+    if (!announced) {
+      announced = true;
+      Serial.printf("[COP] coprocesador en 0x%02X (sesion %02X, lectura %lu us)\n", copro::I2C_ADDR, s.session,
+                    (unsigned long)us);
+    }
+    if (g_trace && got)
+      for (int i = 0; i < 2; i++)
+        if (ev[i].any())
+          Serial.printf("[COP] %s: giro %+d pulsa %u clic %u doble %u larga %u\n", i ? "Accion " : "Ajustes",
+                        ev[i].turn, ev[i].press, ev[i].click, ev[i].dbl, ev[i].hold);
+  }
+}
+
+void send(uint8_t cmd, const uint8_t* data, uint8_t len) {
+  if (!g_txq) return;
+  Tx tx;
+  tx.len = (uint8_t)copro::buildCommand(cmd, data, len, tx.b, sizeof(tx.b));
+  if (tx.len) xQueueSend(g_txq, &tx, 0);
+}
+
+}  // namespace
+
+void copro_begin() {
+  esp_log_level_set("i2c.master", ESP_LOG_NONE);   // sin coprocesador, cada NACK escribiría un error
+  g_txq = xQueueCreate(8, sizeof(Tx));
+  // Núcleo 0, con el BLE: el núcleo 1 es de LVGL. La tarea pasa casi todo el tiempo dormida o esperando al bus.
+  xTaskCreatePinnedToCore(link_task, "copro", 4096, nullptr, 3, nullptr, 0);
+}
+
+bool copro_take_events(copro::KnobEvents out[2]) {
+  portENTER_CRITICAL(&g_mux);
+  const bool p = g_evPending;
+  out[0] = g_ev[0];
+  out[1] = g_ev[1];
+  g_ev[0] = copro::KnobEvents();
+  g_ev[1] = copro::KnobEvents();
+  g_evPending = false;
+  portEXIT_CRITICAL(&g_mux);
+  return p;
+}
+
+bool copro_take_temp(float* celsius, bool* ok, uint32_t* ms) {
+  portENTER_CRITICAL(&g_mux);
+  const bool n = g_tempNew;
+  *celsius = g_tempC;
+  *ok = g_tempOk;
+  *ms = g_tempMs;
+  g_tempNew = false;
+  portEXIT_CRITICAL(&g_mux);
+  return n;
+}
+
+void copro_beep(uint8_t beep) { send(copro::CMD_BEEP, &beep, 1); }
+void copro_tone(uint16_t hz, uint16_t ms) {
+  const uint8_t d[4] = {(uint8_t)(hz & 0xFF), (uint8_t)(hz >> 8), (uint8_t)(ms & 0xFF), (uint8_t)(ms >> 8)};
+  send(copro::CMD_TONE, d, 4);
+}
+void copro_set(uint8_t key, uint8_t value) {
+  const uint8_t d[2] = {key, value};
+  send(copro::CMD_SET, d, 2);
+}
+void copro_info(CoproInfo* out) {
+  portENTER_CRITICAL(&g_mux);
+  *out = g_info;
+  portEXIT_CRITICAL(&g_mux);
+}
+void copro_set_trace(bool on) { g_trace = on; }

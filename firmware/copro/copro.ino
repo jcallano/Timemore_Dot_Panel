@@ -1,0 +1,409 @@
+/*
+ * Timemore Dot Panel — coprocesador (ESP32-S3-DevKitC-1 N8R8 v1.1)
+ *
+ * Esclavo I2C del panel de 7" en 0x42 (SDA 8, SCL 9). Lleva lo que la placa de la pantalla no puede:
+ *  - 2 encoders KY-040 contados por hardware (PCNT, ESP32Encoder) y sus pulsadores por interrupción:
+ *    pulsado, clic, doble clic y pulsación larga;
+ *  - la PT100 a 3 hilos con el MAX31865 (SPI, Rref 430 ohm), ~10 lecturas/s en su propia tarea;
+ *  - el zumbador (patrones del núcleo, pasivo por PWM o activo);
+ *  - más adelante: WiFi + MQTT (Home Assistant) en el núcleo 0, y ajustes e historial en su flash.
+ *
+ * El protocolo es el del núcleo común (src/core/copro_protocol.*), igual en las dos placas:
+ *  - el panel LEE un bloque de estado fijo (copro::STATUS_LEN bytes con CRC) con contadores que solo suben;
+ *  - el panel ESCRIBE órdenes cortas [orden][longitud][datos][CRC] (pitido, tono, ajustes).
+ * Detalle en docs/I2C_PROTOCOL.md.
+ *
+ * Conexiones (SPEC.md 2.3), todo a 3V3 y GND:
+ *   Encoder "Ajustes": CLK 4, DT 5, SW 6     Encoder "Acción": CLK 15, DT 16, SW 7
+ *   MAX31865: SCK 12, SDI(MOSI) 11, SDO(MISO) 13, CS 10     Zumbador: 2     I2C al panel: SDA 8, SCL 9
+ *
+ * Consola (USB nativo, 115200): 's' estado, 'b' prueba del zumbador, 'p' pasivo/activo, 'm' silencio,
+ * 'T' autotest del núcleo, 'v' traza de lo que pasa por el I2C.
+ *
+ * Placa: esp32:esp32:esp32s3:USBMode=hwcdc,CDCOnBoot=cdc,FlashSize=8M,PSRAM=opi,PartitionScheme=default_8MB
+ */
+
+#include <Wire.h>
+#include <SPI.h>
+#include <Preferences.h>
+#include <ESP32Encoder.h>
+#include <Adafruit_MAX31865.h>
+#include "esp_timer.h"
+#include "esp_random.h"
+
+#include "src/core/copro_protocol.h"
+#include "src/core/temperature.h"
+#include "src/core/selftest.h"
+
+#define FW_VERSION "0.1.0"
+
+// ---------------------------------------------------------------- pines
+static const int ENC_A_CLK = 4,  ENC_A_DT = 5,  ENC_A_SW = 6;   // "Ajustes"
+static const int ENC_B_CLK = 15, ENC_B_DT = 16, ENC_B_SW = 7;   // "Acción"
+static const int PIN_SCK = 12, PIN_MOSI = 11, PIN_MISO = 13, PIN_CS = 10;
+static const int PIN_BUZZER = 2;
+static const int PIN_SDA = 8, PIN_SCL = 9;
+
+static const float RTD_REF = 430.0f;   // resistencia de referencia del módulo MAX31865
+
+// ---------------------------------------------------------------- estado compartido
+// Lo escriben las tareas (encoders, pulsadores, temperatura) y lo lee la petición del I2C: con un cerrojo.
+static portMUX_TYPE g_mux = portMUX_INITIALIZER_UNLOCKED;
+static copro::Status g_st;
+static uint8_t g_block[copro::STATUS_LEN];   // el bloque ya empaquetado, listo para la petición
+static volatile bool g_trace = false;
+static volatile uint32_t g_reads = 0, g_cmds = 0, g_badCmds = 0;
+
+// Empaqueta el estado. Se llama con cada cambio; la petición del I2C solo copia el bloque.
+static void publish() {
+  uint8_t tmp[copro::STATUS_LEN];
+  portENTER_CRITICAL(&g_mux);
+  g_st.beat++;
+  copro::packStatus(g_st, tmp);
+  memcpy(g_block, tmp, sizeof(tmp));
+  portEXIT_CRITICAL(&g_mux);
+}
+
+// ---------------------------------------------------------------- ajustes (NVS del coprocesador)
+static Preferences prefs;
+static bool g_buzzerActive = false;
+static bool g_muted = false;
+
+static void set_flag(uint8_t f, bool on) {
+  portENTER_CRITICAL(&g_mux);
+  if (on) g_st.flags |= f; else g_st.flags &= ~f;
+  portEXIT_CRITICAL(&g_mux);
+}
+
+// ---------------------------------------------------------------- zumbador
+// Los patrones del núcleo se tocan en su propia tarea: la petición del I2C solo deja el número en una cola.
+static QueueHandle_t g_beepQ;
+struct BeepReq { uint8_t beep; uint16_t hz; uint16_t ms; };
+
+static void tone_on(uint16_t hz) {
+  if (g_buzzerActive) { digitalWrite(PIN_BUZZER, HIGH); return; }
+  ledcWriteTone(PIN_BUZZER, hz);
+}
+static void tone_off() {
+  if (g_buzzerActive) { digitalWrite(PIN_BUZZER, LOW); return; }
+  ledcWriteTone(PIN_BUZZER, 0);
+}
+
+static void buzzer_setup() {
+  if (g_buzzerActive) {
+    ledcDetach(PIN_BUZZER);
+    pinMode(PIN_BUZZER, OUTPUT);
+    digitalWrite(PIN_BUZZER, LOW);
+  } else {
+    ledcAttach(PIN_BUZZER, 2000, 8);
+    ledcWriteTone(PIN_BUZZER, 0);
+  }
+}
+
+static void buzzer_task(void *) {
+  BeepReq r;
+  for (;;) {
+    if (xQueueReceive(g_beepQ, &r, portMAX_DELAY) != pdTRUE) continue;
+    if (g_muted) continue;
+    if (r.beep == 0) {                          // tono suelto
+      tone_on(r.hz); vTaskDelay(pdMS_TO_TICKS(r.ms)); tone_off();
+      continue;
+    }
+    uint8_t n = 0;
+    const copro::BeepStep *p = copro::beepPattern(r.beep, n);
+    for (uint8_t i = 0; i < n; i++) {
+      if (p[i].hz) tone_on(p[i].hz);
+      vTaskDelay(pdMS_TO_TICKS(p[i].onMs));
+      tone_off();
+      if (p[i].offMs) vTaskDelay(pdMS_TO_TICKS(p[i].offMs));
+    }
+  }
+}
+
+static void beep(uint8_t b) { BeepReq r{b, 0, 0}; xQueueSend(g_beepQ, &r, 0); }
+
+// ---------------------------------------------------------------- encoders (PCNT)
+static ESP32Encoder encA, encB;
+
+// Un KY-040 da 4 flancos (un ciclo de cuadratura) por cada clic mecánico
+static int32_t detents(ESP32Encoder &e) {
+  int64_t c = e.getCount();
+  return (int32_t)((c >= 0 ? c + 2 : c - 2) / 4);
+}
+
+// ---------------------------------------------------------------- pulsadores (por interrupción)
+// Como en copro_test_01: la ISR anota el flanco y despierta la tarea, que espera el rebote y clasifica.
+struct Button {
+  int pin;
+  bool stable;                 // nivel confirmado (true = suelto, con pull-up)
+  volatile int64_t t_edge;
+  uint32_t t_press;
+  bool long_sent;
+  uint8_t clicks;
+  uint32_t t_release;
+};
+static Button btns[2] = {{ENC_A_SW, true, 0, 0, false, 0, 0}, {ENC_B_SW, true, 0, 0, false, 0, 0}};
+static TaskHandle_t btn_task_h = NULL;
+static const uint32_t DEBOUNCE_MS = 10, LONG_MS = 600, DOUBLE_MS = 300;
+
+static void IRAM_ATTR btn_isr(void *arg) {
+  int i = (int)(intptr_t)arg;
+  if (btns[i].t_edge == 0) btns[i].t_edge = esp_timer_get_time();
+  BaseType_t woken = pdFALSE;
+  xTaskNotifyFromISR(btn_task_h, 1u << i, eSetBits, &woken);
+  portYIELD_FROM_ISR(woken);
+}
+
+static void btn_task(void *) {
+  for (;;) {
+    bool busy = false;
+    for (auto &b : btns) busy |= (!b.stable && !b.long_sent) || b.clicks;
+    uint32_t bits = 0;
+    xTaskNotifyWait(0, 0xFFFFFFFF, &bits, busy ? pdMS_TO_TICKS(10) : pdMS_TO_TICKS(20));
+    if (bits) vTaskDelay(pdMS_TO_TICKS(DEBOUNCE_MS));
+
+    bool changed = false;
+    const uint32_t now = millis();
+    for (int i = 0; i < 2; i++) {
+      Button &b = btns[i];
+      copro::Knob &k = g_st.knob[i];
+      if (bits & (1u << i)) {
+        b.t_edge = 0;
+        const bool level = digitalRead(b.pin);
+        if (level != b.stable) {
+          b.stable = level;
+          portENTER_CRITICAL(&g_mux);
+          if (!level) { k.press++; g_st.down |= (1u << i); }
+          else        g_st.down &= ~(1u << i);
+          portEXIT_CRITICAL(&g_mux);
+          if (!level) { b.t_press = now; b.long_sent = false; }
+          else if (!b.long_sent) { b.clicks++; b.t_release = now; }
+          changed = true;
+        }
+      }
+      if (!b.stable && !b.long_sent && now - b.t_press >= LONG_MS) {
+        b.long_sent = true; b.clicks = 0;
+        portENTER_CRITICAL(&g_mux); k.hold++; portEXIT_CRITICAL(&g_mux);
+        changed = true;
+      }
+      if (b.clicks && b.stable && now - b.t_release >= DOUBLE_MS) {
+        portENTER_CRITICAL(&g_mux);
+        if (b.clicks >= 2) k.dbl++; else k.click++;
+        portEXIT_CRITICAL(&g_mux);
+        b.clicks = 0;
+        changed = true;
+      }
+    }
+
+    // Los giros: el PCNT cuenta solo; aquí se pasa la cuenta al bloque (cada 10-20 ms)
+    const int16_t pa = (int16_t)detents(encA), pb = (int16_t)detents(encB);
+    if (pa != g_st.knob[0].pos || pb != g_st.knob[1].pos) {
+      portENTER_CRITICAL(&g_mux);
+      g_st.knob[0].pos = pa;
+      g_st.knob[1].pos = pb;
+      portEXIT_CRITICAL(&g_mux);
+      changed = true;
+    }
+    if (changed) publish();
+  }
+}
+
+// ---------------------------------------------------------------- MAX31865 + PT100
+static Adafruit_MAX31865 rtd(PIN_CS);
+
+// La conversión del núcleo (Callendar-Van Dusen), la misma que usará el OLED
+float copro_pt100(uint16_t raw) {
+  return core::TempTracker::pt100ToCelsius(core::TempTracker::max31865Ohms(raw, RTD_REF));
+}
+
+static volatile float g_tempC = NAN;
+
+// readRTD() bloquea ~75 ms (conversión de una vez): en su tarea, para no frenar ni el I2C ni los pulsadores
+static void temp_task(void *) {
+  for (;;) {
+    const uint16_t raw = rtd.readRTD();
+    uint8_t f = rtd.readFault();
+    if (f) rtd.clearFault();
+    // Sin módulo, MISO queda fijo: 0 o 32767 sin fallo -> el MAX31865 no responde
+    const bool seen = f || (raw != 0 && raw < 32767);
+    const float c = copro_pt100(raw);
+    portENTER_CRITICAL(&g_mux);
+    g_st.rtdRaw = raw;
+    g_st.probeFault = f;
+    if (seen) g_st.flags |= copro::F_PROBE_SEEN; else g_st.flags &= ~copro::F_PROBE_SEEN;
+    if (seen && !f) g_st.flags |= copro::F_PROBE_OK; else g_st.flags &= ~copro::F_PROBE_OK;
+    g_st.tempCx100 = (seen && !f) ? (int16_t)lroundf(c * 100.0f) : 0;
+    g_st.tempSeq++;
+    portEXIT_CRITICAL(&g_mux);
+    g_tempC = (seen && !f) ? c : NAN;
+    publish();
+    vTaskDelay(pdMS_TO_TICKS(25));             // ~10 lecturas/s
+  }
+}
+
+// ---------------------------------------------------------------- esclavo I2C
+// Petición de lectura: copia el bloque ya empaquetado (la S3 estira el reloj mientras tanto).
+static void on_request() {
+  uint8_t tmp[copro::STATUS_LEN];
+  portENTER_CRITICAL(&g_mux);
+  memcpy(tmp, g_block, sizeof(tmp));
+  portEXIT_CRITICAL(&g_mux);
+  Wire.write(tmp, sizeof(tmp));
+  g_reads++;
+}
+
+static void apply_command(const copro::Command &c) {
+  switch (c.cmd) {
+    case copro::CMD_PING: break;
+    case copro::CMD_BEEP: if (c.len >= 1) beep(c.data[0]); break;
+    case copro::CMD_TONE:
+      if (c.len >= 4) {
+        BeepReq r{0, (uint16_t)(c.data[0] | (c.data[1] << 8)), (uint16_t)(c.data[2] | (c.data[3] << 8))};
+        if (r.ms > 2000) r.ms = 2000;
+        xQueueSend(g_beepQ, &r, 0);
+      }
+      break;
+    case copro::CMD_SET:
+      if (c.len >= 2 && c.data[0] == copro::SET_MUTE) {
+        g_muted = c.data[1] != 0;
+        set_flag(copro::F_BUZZER_MUTED, g_muted);
+        prefs.putBool("mute", g_muted);
+        publish();
+      } else if (c.len >= 2 && c.data[0] == copro::SET_BUZZER_ACTIVE) {
+        g_buzzerActive = c.data[1] != 0;
+        prefs.putBool("bz_act", g_buzzerActive);
+        buzzer_setup();
+      }
+      break;
+    default: g_badCmds++; return;
+  }
+  g_cmds++;
+}
+
+// Escritura del panel: una orden por transacción
+static void on_receive(int n) {
+  uint8_t buf[copro::CMD_MAX + 4];
+  int k = 0;
+  while (Wire.available() && k < (int)sizeof(buf)) buf[k++] = (uint8_t)Wire.read();
+  while (Wire.available()) Wire.read();
+  copro::Command c;
+  if (copro::parseCommand(buf, k, c)) apply_command(c);
+  else g_badCmds++;
+  if (g_trace) Serial.printf("[I2C] escritura de %d bytes: orden 0x%02X\n", n, k ? buf[0] : 0);
+}
+
+// ---------------------------------------------------------------- arduino
+static void print_status() {
+  copro::Status s;
+  portENTER_CRITICAL(&g_mux);
+  s = g_st;
+  portEXIT_CRITICAL(&g_mux);
+  Serial.printf("[COP] sesion %02X beat %u  lecturas I2C %lu  ordenes %lu (malas %lu)\n", s.session, s.beat,
+                (unsigned long)g_reads, (unsigned long)g_cmds, (unsigned long)g_badCmds);
+  for (int i = 0; i < 2; i++)
+    Serial.printf("[COP] %s: pos %d  pulsa %u clic %u doble %u larga %u  %s\n", i ? "Accion " : "Ajustes",
+                  s.knob[i].pos, s.knob[i].press, s.knob[i].click, s.knob[i].dbl, s.knob[i].hold,
+                  (s.down & (1u << i)) ? "PULSADO" : "");
+  if (!(s.flags & copro::F_PROBE_SEEN)) Serial.printf("[COP] MAX31865: no responde (raw %u)\n", s.rtdRaw);
+  else if (s.probeFault) Serial.printf("[COP] MAX31865: fallo 0x%02X (raw %u)\n", s.probeFault, s.rtdRaw);
+  else Serial.printf("[COP] PT100 %.2f C (raw %u, %.2f ohm)\n", s.tempCx100 / 100.0f, s.rtdRaw,
+                     s.rtdRaw * RTD_REF / 32768.0f);
+  Serial.printf("[COP] zumbador %s%s\n", g_buzzerActive ? "ACTIVO" : "pasivo", g_muted ? ", silenciado" : "");
+}
+
+void setup() {
+  Serial.begin(115200);
+  const uint32_t t0 = millis();
+  while (!Serial && millis() - t0 < 1500) delay(10);
+  Serial.println("\n[COP] Timemore Dot Panel coprocesador v" FW_VERSION);
+
+  prefs.begin("copro", false);
+  g_buzzerActive = prefs.getBool("bz_act", false);
+  g_muted = prefs.getBool("mute", false);
+
+  g_st.session = (uint8_t)(esp_random() | 1);   // nunca 0: el panel arranca con 0
+  if (g_muted) g_st.flags |= copro::F_BUZZER_MUTED;
+  publish();
+
+  // Zumbador
+  g_beepQ = xQueueCreate(8, sizeof(BeepReq));
+  buzzer_setup();
+  xTaskCreatePinnedToCore(buzzer_task, "buzz", 3072, NULL, 3, NULL, 1);
+
+  // Encoders por PCNT con filtro antirrebote por hardware
+  ESP32Encoder::useInternalWeakPullResistors = puType::up;
+  encA.attachFullQuad(ENC_A_CLK, ENC_A_DT);
+  encB.attachFullQuad(ENC_B_CLK, ENC_B_DT);
+  encA.setFilter(1023);
+  encB.setFilter(1023);
+  encA.clearCount();
+  encB.clearCount();
+
+  // Pulsadores por interrupción
+  xTaskCreatePinnedToCore(btn_task, "btn", 4096, NULL, 5, &btn_task_h, 1);
+  for (int i = 0; i < 2; i++) {
+    pinMode(btns[i].pin, INPUT_PULLUP);
+    btns[i].stable = digitalRead(btns[i].pin);
+    attachInterruptArg(btns[i].pin, btn_isr, (void *)(intptr_t)i, CHANGE);
+  }
+
+  // MAX31865
+  SPI.begin(PIN_SCK, PIN_MISO, PIN_MOSI, PIN_CS);
+  rtd.begin(MAX31865_3WIRE);
+  xTaskCreatePinnedToCore(temp_task, "temp", 4096, NULL, 2, NULL, 1);
+
+  // Esclavo I2C: el panel es el maestro, a 400 kHz
+  Wire.onRequest(on_request);
+  Wire.onReceive(on_receive);
+  if (Wire.begin((uint8_t)copro::I2C_ADDR, PIN_SDA, PIN_SCL, 400000))
+    Serial.printf("[COP] esclavo I2C en 0x%02X (SDA %d, SCL %d)\n", copro::I2C_ADDR, PIN_SDA, PIN_SCL);
+  else
+    Serial.println("[COP] el esclavo I2C no arranca");
+
+  Serial.printf("[COP] sesion %02X, zumbador %s. 's' estado, 'b' prueba del zumbador, 'p' pasivo/activo, "
+                "'m' silencio, 'T' autotest, 'v' traza I2C\n", g_st.session, g_buzzerActive ? "activo" : "pasivo");
+  beep(copro::BEEP_CLICK);
+}
+
+void loop() {
+  // Muestra los cambios de los encoders y de la sonda (como copro_test_01), para probar sin el panel
+  static copro::Knob last[2];
+  static uint32_t t_tmp = 0;
+  copro::Status s;
+  portENTER_CRITICAL(&g_mux);
+  s = g_st;
+  portEXIT_CRITICAL(&g_mux);
+  for (int i = 0; i < 2; i++) {
+    const copro::Knob &k = s.knob[i], &l = last[i];
+    if (k.pos != l.pos || k.press != l.press || k.click != l.click || k.dbl != l.dbl || k.hold != l.hold) {
+      const char *ev = k.hold != l.hold ? "PULSACION LARGA" : k.dbl != l.dbl ? "DOBLE CLIC" :
+                       k.click != l.click ? "CLIC" : k.press != l.press ? "pulsado" : "gira";
+      Serial.printf("[ENC] %s: %s (pos %d)\n", i ? "Accion " : "Ajustes", ev, k.pos);
+      last[i] = k;
+    }
+  }
+  if (g_trace && millis() - t_tmp >= 1000) { t_tmp = millis(); print_status(); }
+
+  while (Serial.available()) {
+    const int c = Serial.read();
+    if (c == 's') print_status();
+    else if (c == 'b') beep(copro::BEEP_TEST);
+    else if (c == 'p') {
+      g_buzzerActive = !g_buzzerActive;
+      prefs.putBool("bz_act", g_buzzerActive);
+      buzzer_setup();
+      Serial.printf("[COP] zumbador %s\n", g_buzzerActive ? "ACTIVO (tono fijo)" : "pasivo (tono por PWM)");
+      beep(copro::BEEP_STEP);
+    }
+    else if (c == 'm') {
+      g_muted = !g_muted;
+      prefs.putBool("mute", g_muted);
+      set_flag(copro::F_BUZZER_MUTED, g_muted);
+      publish();
+      Serial.printf("[COP] zumbador %s\n", g_muted ? "silenciado" : "con sonido");
+    }
+    else if (c == 'T') runSelfTests([](const char *line) { Serial.println(line); });
+    else if (c == 'v') { g_trace = !g_trace; Serial.printf("[COP] traza %s\n", g_trace ? "ACTIVADA" : "desactivada"); }
+  }
+  delay(5);
+}

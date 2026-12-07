@@ -16,6 +16,7 @@
 #include "pour_guide.h"
 #include "power.h"
 #include "temperature.h"
+#include "copro_protocol.h"
 
 namespace {
 
@@ -900,6 +901,87 @@ void testTemperature() {
         TempTracker::rangeCheck(96.0f, 93.0f, 2.0f) == 1, "Temperatura: fria / en rango / caliente");
 }
 
+void testCopro() {
+  g_print("[TEST] Enlace I2C con el coprocesador (core/copro_protocol)");
+  const uint8_t ref[] = {'1', '2', '3', '4', '5', '6', '7', '8', '9'};
+  check(copro::crc8(ref, sizeof(ref)) == 0xF7, "CRC-8 0x31/0xFF: \"123456789\" -> 0xF7");
+
+  copro::Status s;
+  s.flags = copro::F_PROBE_SEEN | copro::F_PROBE_OK;
+  s.session = 0x5A;
+  s.beat = 200;
+  s.down = copro::DOWN_B;
+  s.knob[0].pos = -3;
+  s.knob[1].pos = 32767;
+  s.knob[1].press = 255;
+  s.knob[1].click = 7;
+  s.tempCx100 = 9345;
+  s.tempSeq = 65535;
+  s.rtdRaw = 10512;
+  uint8_t b[copro::STATUS_LEN];
+  copro::packStatus(s, b);
+  copro::Status r;
+  const bool ok = copro::unpackStatus(b, sizeof(b), r);
+  check(ok && r.session == 0x5A && r.beat == 200 && r.down == copro::DOWN_B && r.knob[0].pos == -3 &&
+        r.knob[1].pos == 32767 && r.knob[1].press == 255 && r.knob[1].click == 7 && r.tempCx100 == 9345 &&
+        r.tempSeq == 65535 && r.rtdRaw == 10512, "Copro: el bloque de estado va y vuelve igual");
+  b[19] ^= 0x01;
+  check(!copro::unpackStatus(b, sizeof(b), r), "Copro: un bit cambiado -> CRC mal, se descarta");
+  uint8_t ff[copro::STATUS_LEN], zz[copro::STATUS_LEN];
+  memset(ff, 0xFF, sizeof(ff));
+  memset(zz, 0x00, sizeof(zz));
+  check(!copro::unpackStatus(ff, sizeof(ff), r) && !copro::unpackStatus(zz, sizeof(zz), r) &&
+        !copro::unpackStatus(b, 10, r), "Copro: bus sin coprocesador (todo 0xFF / 0x00) o trama corta -> nada");
+
+  // Sucesos: la primera lectura solo sincroniza; luego, diferencias con vuelta de los contadores
+  copro::InputTracker in;
+  copro::KnobEvents ev[2];
+  copro::Status a;
+  a.session = 1;
+  a.knob[1].pos = 32766;
+  a.knob[1].press = 254;
+  check(!in.update(a, ev) && !ev[0].any() && !ev[1].any(), "Copro: la primera lectura no inventa giros ni clics");
+  a.knob[1].pos = -32767;   // +3 clics dando la vuelta al int16
+  a.knob[1].press = 1;      // +3 pulsaciones dando la vuelta al uint8
+  a.knob[0].dbl = 1;
+  check(in.update(a, ev) && ev[1].turn == 3 && ev[1].press == 3 && ev[0].dbl == 1 && ev[0].turn == 0,
+        "Copro: +3 clics y +3 pulsaciones con vuelta del contador, 1 doble clic", "giro %.0f pulsa %.0f",
+        ev[1].turn, ev[1].press);
+  check(!in.update(a, ev), "Copro: la misma lectura repetida no da sucesos");
+  a.knob[0].pos = -5;
+  check(in.update(a, ev) && ev[0].turn == -5, "Copro: giro a la izquierda");
+  a.session = 2;            // el coprocesador ha reiniciado: contadores a cero
+  a.knob[0] = copro::Knob();
+  a.knob[1] = copro::Knob();
+  check(!in.update(a, ev) && !ev[0].any() && !ev[1].any(), "Copro: reinicio del coprocesador -> resincroniza");
+
+  copro::Status t;
+  t.tempSeq = 4;
+  check(!in.newTemp(t), "Copro: sin MAX31865 no hay temperatura");
+  t.flags = copro::F_PROBE_SEEN;
+  const bool t1 = in.newTemp(t), t2 = in.newTemp(t);
+  t.tempSeq = 5;
+  check(t1 && !t2 && in.newTemp(t), "Copro: cada lectura de temperatura se ve una sola vez");
+
+  // Órdenes
+  uint8_t cmd[copro::CMD_MAX];
+  const uint8_t beep[] = {copro::BEEP_STEP};
+  const size_t n = copro::buildCommand(copro::CMD_BEEP, beep, 1, cmd, sizeof(cmd));
+  copro::Command c;
+  check(n == 4 && copro::parseCommand(cmd, n, c) && c.cmd == copro::CMD_BEEP && c.len == 1 &&
+        c.data[0] == copro::BEEP_STEP, "Copro: orden de pitido va y vuelve");
+  cmd[2] ^= 0x40;
+  check(!copro::parseCommand(cmd, n, c), "Copro: orden con CRC mal -> se descarta");
+  uint8_t big[40] = {0};
+  check(copro::buildCommand(copro::CMD_SET, big, 30, cmd, sizeof(cmd)) == 0 && !copro::parseCommand(cmd, 2, c),
+        "Copro: orden demasiado larga o corta -> nada");
+  uint8_t np = 0;
+  const copro::BeepStep* bp = copro::beepPattern(copro::BEEP_STEP, np);
+  uint8_t nx = 9;
+  check(bp && np == 2 && bp[0].hz == 2500 && copro::beepPattern(99, nx) == nullptr && nx == 0,
+        "Copro: patrones de pitido (dos pitidos de 2,5 kHz; uno que no existe)");
+}
+
 }  // namespace
 
 int runSelfTests(void (*print)(const char* line)) {
@@ -918,6 +1000,7 @@ int runSelfTests(void (*print)(const char* line)) {
   testPourGuide();
   testPower();
   testTemperature();
+  testCopro();
   char line[80];
   snprintf(line, sizeof(line), "[TEST] Resultado: %d OK, %d FALLOS", g_pass, g_fail);
   g_print(line);

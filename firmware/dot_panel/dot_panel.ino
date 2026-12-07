@@ -26,6 +26,7 @@
 #include "io_extension.h"
 #include "rgb_lcd_port.h"
 #include "ble_bridge.h"
+#include "copro_link.h"
 #include "ui_types.h"
 // Núcleo común con el OLED (Timemore_Dot_Core): copia en src/core, se trae con tools/sync_core.ps1
 #include "src/core/selftest.h"
@@ -144,6 +145,8 @@ static lv_obj_t *frame[4];
 static lv_color_t *cbuf;
 static int cv_h = CV_H_A;
 static char cache_f[24], cache_T[24], cache_tgt[24], cache_dot[8], cache_app[8];
+static char cache_temp[24];   // la temperatura de la PT100 (coprocesador)
+static uint32_t cur_temp_col = 0;
 static uint32_t cur_alert = C_BLACK, cur_dot_col = 0, cur_app_col = 0;
 
 static Seg seg_w, seg_t, seg_r;   // tipo en ui_types.h
@@ -397,7 +400,7 @@ class PanelPourHost : public core::PourGuideHost {
   void setTare(float o) override { g_tare = o; g_pour_dirty = true; }
   void stepChanged() override { g_pour_dirty = true; }
   void changed() override { g_pour_dirty = true; }
-  void flash() override {}
+  void flash() override { copro_beep(copro::BEEP_STEP); }   // el aviso de la guía: dos pitidos
   void activity() override {}
   void log(const char *line) override { Serial.println(line); }
   bool persist() override { return false; }   // el historial irá al coprocesador
@@ -893,7 +896,11 @@ static void on_sample_wake() {
 }
 static void sample_hook() { lvgl_port_wake(); }
 
+static void copro_poll();
+static void temp_refresh();
+
 static void data_cb(lv_timer_t *) {
+  copro_poll();   // encoders y temperatura del coprocesador
   if (!g_sim && !g_msim) {
     sample_poll();   // respaldo por si se perdiera un aviso
     if (!bridge_scale_connected() && have_weight) {
@@ -927,6 +934,7 @@ static void data_cb(lv_timer_t *) {
     if (cfg.mode == M_POUR) pour_refresh();   // el cronómetro del bloom, los avisos que caducan
     else                    update_target_label();
     update_status();
+    temp_refresh();
   } else if (cfg.mode == M_POUR && g_pour_dirty) {
     pour_refresh();
   }
@@ -1033,8 +1041,9 @@ static void mk_header(lv_obj_t *s, const char *title, lv_event_cb_t back_cb) {
 static void go(lv_obj_t *s) { lv_scr_load(s); }
 
 // ================================================================ pantalla principal
-static void main_btn_cb(lv_event_t *e) {
-  const intptr_t id = (intptr_t)lv_event_get_user_data(e);
+static void main_action(intptr_t id);
+static void main_btn_cb(lv_event_t *e) { main_action((intptr_t)lv_event_get_user_data(e)); }
+static void main_action(intptr_t id) {
   if (cfg.mode == M_POUR && id <= 2) {       // pour-over guiado
     if (id == 0) pour_tare();
     else if (id == 1) pour_next();
@@ -1066,6 +1075,56 @@ static void canvas_cb(lv_event_t *) {
   cfg.debug = !cfg.debug; cfg_dirty = true; cfg_save();
   if (cfg.debug) lv_obj_clear_flag(lbl_dbg, LV_OBJ_FLAG_HIDDEN);
   else           lv_obj_add_flag(lbl_dbg, LV_OBJ_FLAG_HIDDEN);
+}
+
+// ================================================================ coprocesador: encoders y temperatura
+// Los encoders (SPEC 4.3, provisional hasta probarlos en la mano):
+//  - "Acción" (derecho): clic = TARA; en POUR OVER, girar = SIGUE > / < ATRÁS; en los otros modos,
+//    doble clic = INICIO/PARAR y pulsación larga = CERO.
+//  - "Ajustes" (izquierdo): pulsación larga = abrir o cerrar el menú.
+// Los sucesos llegan desde la tarea del enlace (copro_link.cpp); aquí se aplican en la tarea de LVGL.
+static core::TempTracker g_temp;
+
+static void copro_apply(const copro::KnobEvents ev[2]) {
+  const copro::KnobEvents &aj = ev[0], &ac = ev[1];
+  lv_obj_t *scr = lv_scr_act();
+  if (aj.hold) {
+    if (scr == scr_main) go(scr_menu);
+    else { cfg_save(); go(scr_main); }
+    copro_beep(copro::BEEP_CLICK);
+    return;
+  }
+  if (scr != scr_main) return;
+  if (cfg.mode == M_POUR) {
+    for (int i = 0; i < ac.turn && i < 10; i++) pour_next();
+    for (int i = 0; i > ac.turn && i > -10; i--) pour_back();
+    if (ac.click) { main_action(0); copro_beep(copro::BEEP_CLICK); }
+    return;
+  }
+  if (ac.click) { main_action(0); copro_beep(copro::BEEP_CLICK); }
+  if (ac.dbl) main_action(1);
+  if (ac.hold && t_state != T_ZERO) timer_reset();
+}
+
+// La temperatura en lbl_temp: solo se escribe si cambia (cada escritura repinta su zona)
+static void temp_refresh() {
+  char b[24];
+  uint32_t col = C_ORANGE;
+  switch (g_temp.status(millis())) {
+    case core::ProbeStatus::Ok:         snprintf(b, sizeof(b), "%.1f\xC2\xB0" "C", g_temp.celsius()); break;
+    case core::ProbeStatus::Fault:      snprintf(b, sizeof(b), "SONDA?"); col = C_RED; break;
+    case core::ProbeStatus::OutOfRange: snprintf(b, sizeof(b), "SONDA?"); col = C_RED; break;
+    default:                            snprintf(b, sizeof(b), "--.-\xC2\xB0" "C"); break;
+  }
+  set_text(lbl_temp, cache_temp, sizeof(cache_temp), b);
+  if (col != cur_temp_col) { cur_temp_col = col; lv_obj_set_style_text_color(lbl_temp, lv_color_hex(col), 0); }
+}
+
+static void copro_poll() {
+  copro::KnobEvents ev[2];
+  if (copro_take_events(ev)) copro_apply(ev);
+  float c; bool ok; uint32_t ms;
+  if (copro_take_temp(&c, &ok, &ms)) g_temp.feed(ms, c, ok);
 }
 
 static lv_obj_t *mk_rect(lv_obj_t *p, int x, int y, int w, int h) {
@@ -1563,7 +1622,9 @@ static void check_all() {
   // Restaurar
   cfg = saved;
   cache_f[0] = cache_T[0] = cache_tgt[0] = cache_dot[0] = cache_app[0] = 0;
-  lv_label_set_text(lbl_temp, "--.-\xC2\xB0" "C");   // sin sonda nadie la vuelve a escribir
+  cache_temp[0] = 0;   // temp_refresh() la vuelve a escribir con su color
+  cur_temp_col = 0;
+  lv_label_set_text(lbl_temp, "--.-\xC2\xB0" "C");
   lv_label_set_text(lbl_flow, "0.0 G/S");
   update_captions(); apply_layout(); update_status(); update_target_label();
   display_refresh(); scale_refresh(); build_recipe();
@@ -1620,6 +1681,7 @@ void setup() {
   lvgl_port_set_wake_cb(on_sample_wake);
   bridge_set_sample_hook(sample_hook);
   bridge_begin(cfg.mode == M_WEN);
+  copro_begin();   // el coprocesador (encoders, PT100, zumbador) por el I2C del táctil
   Serial.printf("[UI] puente iniciado; heap interno libre %u KB (min %u KB)\n",
                 (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
                 (unsigned)(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL) / 1024));
@@ -1653,6 +1715,21 @@ void loop() {
     else if (c == 'T') {                     // autotest del núcleo común (src/core, Timemore_Dot_Core)
       runSelfTests([](const char* line) { Serial.println(line); });
     }
+    else if (c == 'k') {                     // estado del enlace con el coprocesador
+      CoproInfo i;
+      copro_info(&i);
+      Serial.printf("[COP] %s  flags %02X  lecturas %lu  CRC mal %lu  NACK %lu  lectura max %lu us  sonda %s (raw %u, fallo %02X)\n",
+                    i.present ? "PRESENTE" : "ausente", i.flags, (unsigned long)i.reads, (unsigned long)i.badCrc,
+                    (unsigned long)i.nacks, (unsigned long)i.maxReadUs, g_temp.valid(millis()) ? "bien" : "sin lectura",
+                    i.rtdRaw, i.probeFault);
+    }
+    else if (c == 'K') {                     // traza de los encoders
+      static bool tr = false;
+      tr = !tr;
+      copro_set_trace(tr);
+      Serial.printf("[COP] traza %s\n", tr ? "ACTIVADA" : "desactivada");
+    }
+    else if (c == 'b') copro_beep(copro::BEEP_TEST);   // prueba del zumbador
     else if (c == 'R') { Serial.println("[UI] reinicio"); Serial.flush(); esp_restart(); }   // vacia la cola de la Dot
     else if (c == 'x') {                               // liberar / reconectar la Dot
       if (bridge_scale_released()) { Serial.println("[UI] reconectar Dot"); bridge_reconnect_scale(); }

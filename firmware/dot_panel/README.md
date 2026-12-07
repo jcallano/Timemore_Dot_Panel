@@ -89,5 +89,5 @@ Cada 5 s imprime `[PANEL]` con el tiempo de refresco, la **latencia muestra → 
   - **la latencia muestra → pantalla, que debe ser menor de 50 ms** (criterio de la fase 1);
   - 30 minutos sin desplazamientos de imagen ni parpadeos.
 - **Probar con la Wendougee real.** El nombre BooKoo del panel es distinto del que tenía el puente, así que hay que volver a elegir la báscula en la máquina.
-- **Pitidos y temperatura,** que llegarán con el coprocesador por I2C.
+- **Pitidos, encoders y temperatura** con el coprocesador por I2C (`copro_link.cpp`, protocolo en [`docs/I2C_PROTOCOL.md`](../../docs/I2C_PROTOCOL.md); firmware del coprocesador en [`firmware/copro`](../copro)): escrito, falta probarlo con la DevKitC cableada.
 - **OTA por BLE,** desde una página web con Web Bluetooth (ver SPEC).
