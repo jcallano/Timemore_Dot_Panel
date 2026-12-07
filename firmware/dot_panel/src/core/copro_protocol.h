@@ -87,6 +87,7 @@ enum Beep : uint8_t {
 enum Set : uint8_t {
   SET_MUTE          = 1,   // 0/1
   SET_BUZZER_ACTIVE = 2,   // 0 = zumbador pasivo (tono por PWM), 1 = activo (tono fijo, solo duraciones)
+  SET_LED           = 3,   // 0/1: LED RGB de diagnóstico de la DevKitC (se apaga ya montado en la caja)
 };
 
 struct Command {

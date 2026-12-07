@@ -47,7 +47,7 @@ Cada transacción de escritura es una orden: `[orden][longitud][datos...][CRC-8 
 | `0x01` PING | — | Nada (prueba) |
 | `0x02` BEEP | patrón | Toca un patrón del núcleo (`copro::beepPattern`) |
 | `0x03` TONE | Hz (uint16), ms (uint16) | Un tono suelto (2 s como mucho) |
-| `0x04` SET | clave, valor | `1` silencio (0/1) · `2` zumbador activo (0 = pasivo, tono por PWM; 1 = activo, tono fijo) |
+| `0x04` SET | clave, valor | `1` silencio (0/1) · `2` zumbador activo (0 = pasivo, tono por PWM; 1 = activo, tono fijo) · `3` LED de diagnóstico (0/1) |
 | `0x10–0x1F` | | Reservado: almacenamiento (historial, ajustes, trazas) |
 | `0x20–0x2F` | | Reservado: telemetría para Home Assistant |
 
@@ -62,7 +62,18 @@ Cada transacción de escritura es una orden: `[orden][longitud][datos...][CRC-8 
 | 5 ERROR | No se puede | 2 × 600 Hz |
 | 6 TEST | Prueba | 500, 1000, 2000 y 4000 Hz |
 
-El silencio y el tipo de zumbador se guardan en la NVS del coprocesador.
+El silencio, el tipo de zumbador y el LED se guardan en la NVS del coprocesador.
+
+**LED RGB de la DevKitC** (GPIO 38), para la mesa de pruebas:
+
+| Color | Significado |
+| :--- | :--- |
+| Verde tenue | El panel lo ha leído en el último medio segundo |
+| Ámbar | Arrancado, pero el panel no lo lee (cable o panel apagado) |
+| Rojo | El MAX31865 responde con un fallo de la sonda |
+| Destello azul | Un giro o un clic de un encoder |
+
+Ya montado detrás de la pantalla no se ve: se apaga con `l` en su consola o con la orden `SET 3 0`.
 
 ## Temporización
 
@@ -87,4 +98,5 @@ El silencio y el tipo de zumbador se guardan en la NVS del coprocesador.
 | Coprocesador | `b` | Prueba del zumbador |
 | Coprocesador | `p` | Cambia entre zumbador pasivo y activo |
 | Coprocesador | `m` | Silencio |
+| Coprocesador | `l` | Enciende o apaga el LED de diagnóstico |
 | Coprocesador | `T` | Autotest del núcleo |

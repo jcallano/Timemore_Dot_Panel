@@ -17,7 +17,7 @@
  *   Encoder "Ajustes": CLK 4, DT 5, SW 6     Encoder "Acción": CLK 15, DT 16, SW 7
  *   MAX31865: SCK 12, SDI(MOSI) 11, SDO(MISO) 13, CS 10     Zumbador: 2     I2C al panel: SDA 8, SCL 9
  *
- * Consola (USB nativo, 115200): 's' estado, 'b' prueba del zumbador, 'p' pasivo/activo, 'm' silencio,
+ * Consola (USB nativo, 115200): 's' estado, 'b' prueba del zumbador, 'p' pasivo/activo, 'm' silencio, 'l' LED,
  * 'T' autotest del núcleo, 'v' traza de lo que pasa por el I2C.
  *
  * Placa: esp32:esp32:esp32s3:USBMode=hwcdc,CDCOnBoot=cdc,FlashSize=8M,PSRAM=opi,PartitionScheme=default_8MB
@@ -53,6 +53,7 @@ static copro::Status g_st;
 static uint8_t g_block[copro::STATUS_LEN];   // el bloque ya empaquetado, listo para la petición
 static volatile bool g_trace = false;
 static volatile uint32_t g_reads = 0, g_cmds = 0, g_badCmds = 0;
+static volatile uint32_t g_lastReadMs = 0;   // la última lectura del panel
 
 // Empaqueta el estado. Se llama con cada cambio; la petición del I2C solo copia el bloque.
 static void publish() {
@@ -68,6 +69,29 @@ static void publish() {
 static Preferences prefs;
 static bool g_buzzerActive = false;
 static bool g_muted = false;
+static volatile bool g_ledOn = true;
+
+// ---------------------------------------------------------------- LED RGB de diagnóstico (GPIO 38, DevKitC v1.1)
+// Para la mesa de pruebas; ya montado detrás de la pantalla no se ve y se apaga ('l' o la orden SET_LED).
+//   verde tenue: el panel lo lee · ámbar: arrancado, pero nadie lo lee · rojo: fallo de la sonda
+//   destello azul: cada giro o clic de un encoder
+static const int PIN_LED = 38;
+static uint32_t g_ledFlashMs = 0;
+
+static void led_service(uint32_t lastReadMs, bool probeFault) {
+  static uint32_t shown = 0xFFFFFFFF;
+  const uint32_t now = millis();
+  uint8_t r = 0, g = 0, b = 0;
+  if (!g_ledOn) {
+  } else if (g_ledFlashMs && now - g_ledFlashMs < 80) { b = 40; }
+  else if (probeFault)                               { r = 20; }
+  else if (lastReadMs && now - lastReadMs < 500)     { g = 8; }
+  else                                               { r = 14; g = 5; }
+  const uint32_t rgb = ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
+  if (rgb == shown) return;   // solo se escribe al cambiar
+  shown = rgb;
+  rgbLedWrite(PIN_LED, r, g, b);
+}
 
 static void set_flag(uint8_t f, bool on) {
   portENTER_CRITICAL(&g_mux);
@@ -250,6 +274,7 @@ static void on_request() {
   portEXIT_CRITICAL(&g_mux);
   Wire.write(tmp, sizeof(tmp));
   g_reads++;
+  g_lastReadMs = millis();
 }
 
 static void apply_command(const copro::Command &c) {
@@ -273,6 +298,9 @@ static void apply_command(const copro::Command &c) {
         g_buzzerActive = c.data[1] != 0;
         prefs.putBool("bz_act", g_buzzerActive);
         buzzer_setup();
+      } else if (c.len >= 2 && c.data[0] == copro::SET_LED) {
+        g_ledOn = c.data[1] != 0;
+        prefs.putBool("led", g_ledOn);
       }
       break;
     default: g_badCmds++; return;
@@ -309,6 +337,7 @@ static void print_status() {
   else Serial.printf("[COP] PT100 %.2f C (raw %u, %.2f ohm)\n", s.tempCx100 / 100.0f, s.rtdRaw,
                      s.rtdRaw * RTD_REF / 32768.0f);
   Serial.printf("[COP] zumbador %s%s\n", g_buzzerActive ? "ACTIVO" : "pasivo", g_muted ? ", silenciado" : "");
+  Serial.printf("[COP] LED de diagnostico %s\n", g_ledOn ? "encendido" : "apagado");
 }
 
 void setup() {
@@ -320,6 +349,8 @@ void setup() {
   prefs.begin("copro", false);
   g_buzzerActive = prefs.getBool("bz_act", false);
   g_muted = prefs.getBool("mute", false);
+  g_ledOn = prefs.getBool("led", true);
+  rgbLedWrite(PIN_LED, 0, 0, 0);
 
   g_st.session = (uint8_t)(esp_random() | 1);   // nunca 0: el panel arranca con 0
   if (g_muted) g_st.flags |= copro::F_BUZZER_MUTED;
@@ -361,7 +392,7 @@ void setup() {
     Serial.println("[COP] el esclavo I2C no arranca");
 
   Serial.printf("[COP] sesion %02X, zumbador %s. 's' estado, 'b' prueba del zumbador, 'p' pasivo/activo, "
-                "'m' silencio, 'T' autotest, 'v' traza I2C\n", g_st.session, g_buzzerActive ? "activo" : "pasivo");
+                "'m' silencio, 'l' LED, 'T' autotest, 'v' traza I2C\n", g_st.session, g_buzzerActive ? "activo" : "pasivo");
   beep(copro::BEEP_CLICK);
 }
 
@@ -379,10 +410,12 @@ void loop() {
       const char *ev = k.hold != l.hold ? "PULSACION LARGA" : k.dbl != l.dbl ? "DOBLE CLIC" :
                        k.click != l.click ? "CLIC" : k.press != l.press ? "pulsado" : "gira";
       Serial.printf("[ENC] %s: %s (pos %d)\n", i ? "Accion " : "Ajustes", ev, k.pos);
+      g_ledFlashMs = millis();
       last[i] = k;
     }
   }
   if (g_trace && millis() - t_tmp >= 1000) { t_tmp = millis(); print_status(); }
+  led_service(g_lastReadMs, (s.flags & copro::F_PROBE_SEEN) && s.probeFault);
 
   while (Serial.available()) {
     const int c = Serial.read();
@@ -401,6 +434,11 @@ void loop() {
       set_flag(copro::F_BUZZER_MUTED, g_muted);
       publish();
       Serial.printf("[COP] zumbador %s\n", g_muted ? "silenciado" : "con sonido");
+    }
+    else if (c == 'l') {
+      g_ledOn = !g_ledOn;
+      prefs.putBool("led", g_ledOn);
+      Serial.printf("[COP] LED de diagnostico %s\n", g_ledOn ? "encendido" : "apagado");
     }
     else if (c == 'T') runSelfTests([](const char *line) { Serial.println(line); });
     else if (c == 'v') { g_trace = !g_trace; Serial.printf("[COP] traza %s\n", g_trace ? "ACTIVADA" : "desactivada"); }
