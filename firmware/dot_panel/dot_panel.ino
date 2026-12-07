@@ -348,7 +348,7 @@ static void chart_add(int16_t T, int16_t f, int16_t w) {
 
 // ================================================================ timer
 static void timer_btn_text() {
-  if (cfg.mode == M_POUR) { lv_label_set_text(lbl_timer_btn, "SIGUE >"); return; }   // pour-over guiado
+  if (cfg.mode == M_POUR) return;   // pour-over guiado: el botón lo escribe la guía (pour_refresh)
   lv_label_set_text(lbl_timer_btn, t_state == T_ZERO ? "INICIO" : t_state == T_RUN ? "PARAR" : "CERO");
 }
 static void timer_start() {
@@ -548,6 +548,21 @@ static void pour_checklist(char *g, size_t n) {
     snprintf(g, n, "#00C853 %s#\n#00C853 %s#\n%s\n%s", done[0], done[1], now, hint);
 }
 
+// Solo se toca LVGL cuando algo cambia. Cada set_text, cambio de color o mostrar / ocultar invalida su zona
+// aunque el valor sea el mismo, y repintar de más (la lista ocupa toda la gráfica) satura la PSRAM y deja sin
+// datos al controlador RGB: la imagen tiembla (jitter). Las cachés se vacían al entrar en el modo.
+static char pc_cap[40], pc_capt[16], pc_guide[400], pc_next[16], pc_b0[12], pc_b2[16];
+static uint32_t pc_tgt_col = 0xFFFFFFFF;
+static void pour_cache_reset() {
+  pc_cap[0] = pc_capt[0] = pc_guide[0] = pc_next[0] = pc_b0[0] = pc_b2[0] = 0;
+  pc_tgt_col = 0xFFFFFFFF;
+}
+static void show_obj(lv_obj_t *o, bool on) {
+  const bool hidden = lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN);
+  if (on && hidden) lv_obj_clear_flag(o, LV_OBJ_FLAG_HIDDEN);
+  else if (!on && !hidden) lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+}
+
 // Textos del paso: título, lista de pasos (al pesar), fila de abajo y botones
 static void pour_refresh() {
   if (cfg.mode != M_POUR) return;
@@ -565,20 +580,20 @@ static void pour_refresh() {
   if (st == core::GuideStep::Ready)        snprintf(cap, sizeof(cap), "POUR OVER");
   else if (st == core::GuideStep::Summary) snprintf(cap, sizeof(cap), s.yieldMeasured ? "YIELD \xC2\xB7 G" : "AGUA \xC2\xB7 G");
   else snprintf(cap, sizeof(cap), "%u/10 %s", core::PourGuide::stepNumber(st), pour_step_name(st));
-  lv_label_set_text(cap_w, cap);
-  lv_label_set_text(cap_t, st == core::GuideStep::Summary ? "TOTAL" : "TIEMPO");
+  set_text(cap_w, pc_cap, sizeof(pc_cap), cap);
+  set_text(cap_t, pc_capt, sizeof(pc_capt), st == core::GuideStep::Summary ? "TOTAL" : "TIEMPO");
 
   // Al pesar: la lista de pasos tapa la gráfica vacía (y la línea de depuración)
   if (weigh) {
     if (hist_n > 0 && t_state == T_ZERO) chart_clear();   // la curva del café anterior no asoma bajo la lista
     static char g[400];
     pour_checklist(g, sizeof(g));
-    lv_label_set_text(lbl_guide, g);
-    lv_obj_clear_flag(lbl_guide, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(lbl_dbg, LV_OBJ_FLAG_HIDDEN);
+    set_text(lbl_guide, pc_guide, sizeof(pc_guide), g);
+    show_obj(lbl_guide, true);
+    show_obj(lbl_dbg, false);
   } else {
-    lv_obj_add_flag(lbl_guide, LV_OBJ_FLAG_HIDDEN);
-    if (cfg.debug) lv_obj_clear_flag(lbl_dbg, LV_OBJ_FLAG_HIDDEN);
+    show_obj(lbl_guide, false);
+    show_obj(lbl_dbg, cfg.debug);
   }
 
   // Fila de abajo: lo que falta del paso
@@ -611,7 +626,7 @@ static void pour_refresh() {
   const bool confirm = g_tare_confirm_ms && (millis() - g_tare_confirm_ms) < 3000;
   if (!weigh && s.notice) { snprintf(tgt, sizeof(tgt), "%s", pour_notice_short(s.notice)); tcol = C_RED; }
   set_text(lbl_tgt, cache_tgt, sizeof(cache_tgt), tgt);
-  lv_obj_set_style_text_color(lbl_tgt, lv_color_hex(tcol), 0);
+  if (pc_tgt_col != tcol) { pc_tgt_col = tcol; lv_obj_set_style_text_color(lbl_tgt, lv_color_hex(tcol), 0); }
   if (st == core::GuideStep::Summary) {   // el bloom, en la fila del caudal
     fmt_ms(s.bloomEndMs, a, sizeof(a));
     char fb[24];
@@ -629,9 +644,9 @@ static void pour_refresh() {
     case core::GuideStep::Summary:  next = "OTRO >"; break;
     default: break;
   }
-  lv_label_set_text(lbl_timer_btn, next);
-  lv_label_set_text(lbl_btn0, confirm ? "TARA?" : "TARA");
-  lv_label_set_text(lbl_btn2, st == core::GuideStep::Ready ? "RECETA" : "ATR\xC3\x81S");
+  set_text(lbl_timer_btn, pc_next, sizeof(pc_next), next);
+  set_text(lbl_btn0, pc_b0, sizeof(pc_b0), confirm ? "TARA?" : "TARA");
+  set_text(lbl_btn2, pc_b2, sizeof(pc_b2), st == core::GuideStep::Ready ? "RECETA" : "ATR\xC3\x81S");
 }
 
 // Una muestra de la Dot en el pour-over guiado
@@ -706,9 +721,9 @@ static void pour_tare() {
 // ================================================================ textos de la pantalla principal
 static void update_captions() {
   if (cfg.mode == M_POUR) {   // pour-over guiado: el título es el paso
-    lv_obj_clear_flag(lbl_guide, LV_OBJ_FLAG_HIDDEN);
+    pour_cache_reset();         // las etiquetas las pudo cambiar otro modo o el comprobador
     lv_label_set_text(cap_r, "RATIO 1:");
-    timer_btn_text();
+
     pour_refresh();
     return;
   }
