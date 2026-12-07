@@ -45,6 +45,7 @@
 #include <Arduino.h>
 #include <Preferences.h>
 #include "ble_bridge.h"   // PANEL: API para la interfaz
+#include "src/core/timemore_protocol.h"   // decodificador de la Dot del núcleo común
 #include <NimBLEDevice.h>
 #include <esp_timer.h>
 #if __has_include(<esp_mac.h>)
@@ -1144,7 +1145,20 @@ void onTimemoreNotifyCallback(NimBLERemoteCharacteristic* pRemoteCharacteristic,
     length = lastWLen;
   }
 
-  bool isWeight = parseTimemorePayload(pData, length, parsedWeight, parsedStable, batt);
+  // La trama de peso de la Dot se decodifica con el núcleo común (el mismo decodificador que el OLED,
+  // con su autotest: peso de 32 bits con signo y estabilidad por el byte de sobrecarga). Los demás
+  // formatos (UART, 0x181D, 0x181A...) siguen con el decodificador propio del puente.
+  bool isWeight;
+  if (scaleUsesDotService && length >= 8 && pData[0] == 0xA5 && pData[1] == 0x5A) {
+    const tmproto::ParseResult pr = tmproto::parsePayload(pData, length);
+    isWeight = pr.hasWeight;
+    if (isWeight) {
+      parsedWeight = pr.grams;
+      parsedStable = pr.stable;
+    }
+  } else {
+    isWeight = parseTimemorePayload(pData, length, parsedWeight, parsedStable, batt);
+  }
   if (!isWeight && !(scaleUsesDotService && length >= 2 && pData[0] == 0xA5)) {
     // PANEL: registro de tramas que no son peso (respuestas), para el volcado 'w'
     uint8_t k = g_otherHead % 8;
