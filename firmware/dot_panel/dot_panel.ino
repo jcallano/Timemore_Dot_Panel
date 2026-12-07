@@ -126,6 +126,9 @@ static float cur_w = 0, cur_flow = 0;
 static bool have_weight = false;
 static uint32_t sample_count = 0;            // muestras desde que arranco el timer
 static bool g_sim = false;                   // datos simulados (comando 'S')
+// Báscula simulada a mano (órdenes serie =<g> peso, +<g> vertido, *<g/s> caudal; =-1 la apaga), como en el OLED
+static bool g_msim = false;
+static float g_msim_w = 0.0f, g_msim_target = 0.0f, g_msim_rate = 4.0f;
 
 static uint32_t timer_ms() { return t_acc_ms + (t_state == T_RUN ? millis() - t_start_ms : 0); }
 
@@ -135,6 +138,7 @@ static lv_obj_t *scr_main, *scr_menu, *scr_settings, *scr_recipe, *scr_display, 
 static lv_obj_t *cap_w, *cap_t, *cap_r;
 static lv_obj_t *lbl_flow, *lbl_temp, *lbl_tgt;
 static lv_obj_t *lbl_dot, *lbl_app, *lbl_dbg, *lbl_timer_btn;
+static lv_obj_t *lbl_guide, *lbl_btn0, *lbl_btn2;   // pour-over guiado: lista de pasos; botones TARA y RECETA / ATRÁS
 static lv_obj_t *canvas;
 static lv_obj_t *frame[4];
 static lv_color_t *cbuf;
@@ -344,6 +348,7 @@ static void chart_add(int16_t T, int16_t f, int16_t w) {
 
 // ================================================================ timer
 static void timer_btn_text() {
+  if (cfg.mode == M_POUR) { lv_label_set_text(lbl_timer_btn, "SIGUE >"); return; }   // pour-over guiado
   lv_label_set_text(lbl_timer_btn, t_state == T_ZERO ? "INICIO" : t_state == T_RUN ? "PARAR" : "CERO");
 }
 static void timer_start() {
@@ -372,8 +377,347 @@ static void timer_reset() {
   timer_btn_text();
 }
 
+// ================================================================ pour-over guiado (núcleo común)
+// La guía es core::PourGuide, la misma que el OLED (src/core/pour_guide.*): vaso, granos, server, V60, café
+// molido, bloom, vertidos, drawdown, yield y resumen, con la tara en capas, los toques de la tetera y los
+// puntos de no retorno. El panel es su anfitrión: le da el peso de la Dot (con una tara propia para las
+// capas), el cronómetro y la gráfica, y dibuja su estado. Los botones: TARA, SIGUE > (girar adelante),
+// < ATRÁS (girar atrás; en la receta, RECETA) y MENÚ. Sin encoders todavía (van al coprocesador).
+static core::PourGuide pourGuide;
+static float g_raw = 0.0f, g_tare = 0.0f;   // peso de la Dot y tara de la guía (la Dot no se tara)
+static bool g_pour_dirty = true;            // hay que redibujar los textos del paso
+static uint16_t g_pour_next_id = 1;         // sin historial en el panel aún: números solo en RAM
+static uint32_t g_tare_confirm_ms = 0;      // TARA en los vertidos: "¿reiniciar?" pendiente
+
+class PanelPourHost : public core::PourGuideHost {
+ public:
+  float raw() override { return g_raw; }
+  float net() override { return g_raw - g_tare; }
+  float tareOffset() override { return g_tare; }
+  void setTare(float o) override { g_tare = o; g_pour_dirty = true; }
+  void stepChanged() override { g_pour_dirty = true; }
+  void changed() override { g_pour_dirty = true; }
+  void flash() override {}
+  void activity() override {}
+  void log(const char *line) override { Serial.println(line); }
+  bool persist() override { return false; }   // el historial irá al coprocesador
+  void timerReset() override { t_state = T_ZERO; t_acc_ms = 0; }
+  void resetRecording() override { chart_clear(); sample_count = 0; }
+  void timerStartAt(uint32_t s) override { t_start_ms = s; t_acc_ms = 0; t_state = T_RUN; }
+  uint32_t timerStopAt(uint32_t now, uint32_t s) override {
+    if (t_state == T_RUN) { t_acc_ms = now - s; t_state = T_STOP; }
+    return t_acc_ms;
+  }
+  uint32_t timerElapsed(uint32_t now) override { return t_acc_ms + (t_state == T_RUN ? now - t_start_ms : 0); }
+  bool timerRunning() override { return t_state == T_RUN; }
+  void traceBegin() override {}
+  void traceStop() override {}
+  void traceSave(uint16_t) override {}
+  void traceEvent(core::PourTrace, uint8_t, float) override {}
+  uint16_t savePour(const core::PourSave &s) override {
+    Serial.printf("[POUR] Guardado #%u (solo RAM): agua %.1f g, %.1f s, %u vertidos, pico %.1f g/s\n",
+                  g_pour_next_id, s.water, s.totalMs / 1000.0f, s.pulses, s.peakGps);
+    return g_pour_next_id++;
+  }
+  void pourBeverage(uint16_t id, float bev, float water, float) override {
+    Serial.printf("[POUR] #%u: bebida %.1f g (agua %.1f g)\n", id, bev, water);
+  }
+  bool r2Paired() override { return false; }
+};
+static PanelPourHost panelPourHost;
+
+static void pour_sync_recipe() {
+  core::PourRecipe r;
+  r.dose        = cfg.pour_dose;
+  r.ratio       = cfg.pour_ratio;
+  r.bloomFactor = cfg.pour_dose > 0.1f ? cfg.pour_bloom_g / cfg.pour_dose : 2.0f;
+  pourGuide.setRecipe(r);
+}
+
+static const char *pour_step_name(core::GuideStep s) {
+  switch (s) {
+    case core::GuideStep::Ready:    return "POUR OVER";
+    case core::GuideStep::Cup:      return "VASO";
+    case core::GuideStep::Beans:    return "GRANOS";
+    case core::GuideStep::Server:   return "SERVER";
+    case core::GuideStep::Dripper:  return "V60";
+    case core::GuideStep::Ground:   return "CAFE MOLIDO";   // sin tilde: la tilde sube bajo el marco
+    case core::GuideStep::Bloom:    return "BLOOM";
+    case core::GuideStep::Brew:     return "VERTIDOS";
+    case core::GuideStep::Drawdown: return "DRAWDOWN";
+    case core::GuideStep::Yield:    return "YIELD";
+    case core::GuideStep::Summary:  return "RESUMEN";
+  }
+  return "";
+}
+
+static void fmt_ms(uint32_t ms, char *out, size_t n) {
+  const uint32_t s = ms / 1000;
+  snprintf(out, n, "%lu:%02lu", (unsigned long)(s / 60), (unsigned long)(s % 60));
+}
+
+// Peso que se ve en grande: el neto; en Yield, con el V60 fuera, la bebida (bruto - server)
+static float pour_shown_weight() {
+  const core::PourGuideState &s = pourGuide.state();
+  if (s.step == core::GuideStep::Summary) return s.yieldMeasured ? s.yieldGrams : s.waterTotalG;
+  if (s.step == core::GuideStep::Yield && s.yieldMeasured) return s.yieldGrams;
+  if (s.step == core::GuideStep::Yield && pourGuide.v60Removed()) return g_raw - s.serverRaw;
+  return g_raw - g_tare;
+}
+
+// Fase de la guía: pesar (la gráfica está vacía: en su sitio va la lista de pasos) o preparar (la gráfica)
+static bool pour_weigh_phase(core::GuideStep st) {
+  return st == core::GuideStep::Ready || core::PourGuide::isWeighStep(st);
+}
+
+// Aviso corto del núcleo (2,5 s), para la fila de abajo durante la preparación
+static const char *pour_notice_short(uint8_t n) {
+  switch (n) {
+    case core::GUIDE_NOTICE_COFFEE_KEPT:  return "NO TARA";
+    case core::GUIDE_NOTICE_MISSING:      return "FALTA";
+    case core::GUIDE_NOTICE_REMOVE_CUP:   return "VASO";
+    default:                              return "NO VUELVE";
+  }
+}
+
+// Lista de los pasos de pesar: lo pesado en verde, el paso actual en blanco y el aviso en rojo
+static void pour_checklist(char *g, size_t n) {
+  const core::PourGuideState &s = pourGuide.state();
+  const core::GuideStep st = s.step;
+  char done[2][96] = {"", ""};
+  int line = 0;
+  // Lo ya pesado, de dos en dos por línea
+  struct Item { core::GuideStep step; const char *name; float g; };
+  const Item items[] = {{core::GuideStep::Cup, "VASO", s.cupG},
+                        {core::GuideStep::Beans, "GRANOS", s.beansG},
+                        {core::GuideStep::Server, "SERVER", s.serverRaw - s.emptyRaw},
+                        {core::GuideStep::Dripper, "V60", s.dripperEmptyRaw - s.serverRaw}};
+  const uint8_t cur = core::PourGuide::stepNumber(st);
+  int k = 0;
+  for (const Item &it : items) {
+    if (core::PourGuide::stepNumber(it.step) >= cur) break;
+    char one[40];
+    if (it.g >= 0.95f) snprintf(one, sizeof(one), "%s %.1fG", it.name, it.g);
+    else               snprintf(one, sizeof(one), "%s --", it.name);
+    line = k / 2;
+    if (line < 2) {
+      if (done[line][0]) strncat(done[line], "    ", sizeof(done[line]) - strlen(done[line]) - 1);
+      strncat(done[line], one, sizeof(done[line]) - strlen(done[line]) - 1);
+    }
+    k++;
+  }
+
+  // El paso actual y lo que hace SIGUE
+  char now[96], hint[96];
+  hint[0] = 0;
+  switch (st) {
+    case core::GuideStep::Ready:
+      snprintf(now, sizeof(now), "RECETA %.1fG  1:%.1f  >  %.0fG", cfg.pour_dose, cfg.pour_ratio,
+               pourGuide.targetWaterGrams());
+      snprintf(hint, sizeof(hint), "BLOOM %.0fG  \xC2\xB7  SIGUE > PARA EMPEZAR", pourGuide.bloomTargetGrams());
+      break;
+    case core::GuideStep::Cup:     snprintf(now, sizeof(now), "> PON EL VASO VAC\xC3\x8DO"); break;
+    case core::GuideStep::Beans:   snprintf(now, sizeof(now), "> ECHA LOS GRANOS: %.1fG", cfg.pour_dose); break;
+    case core::GuideStep::Server:
+      snprintf(now, sizeof(now), s.serverNeedsClear ? "> QUITA EL VASO Y PON EL SERVER" : "> PON EL SERVER VAC\xC3\x8DO");
+      break;
+    case core::GuideStep::Dripper: snprintf(now, sizeof(now), "> PON EL V60 CON EL FILTRO MOJADO"); break;
+    case core::GuideStep::Ground:  snprintf(now, sizeof(now), "> ECHA EL CAF\xC3\x89 MOLIDO"); break;
+    default: now[0] = 0; break;
+  }
+  if (st != core::GuideStep::Ready) {
+    if (s.notice) {
+      const char *msg = s.notice == core::GUIDE_NOTICE_COFFEE_KEPT ? "CAF\xC3\x89 EN EL V60: NO SE TARA" :
+                        s.notice == core::GUIDE_NOTICE_MISSING     ? "FALTA EL OBJETO DEL PASO" :
+                        s.notice == core::GUIDE_NOTICE_REMOVE_CUP  ? "QUITA EL VASO" :
+                                                                     "CAF\xC3\x89 EN EL FILTRO: NO SE VUELVE";
+      snprintf(hint, sizeof(hint), "#FF1744 %s#", msg);
+    } else if (s.pending) {
+      snprintf(hint, sizeof(hint), "#FFA000 GUARDANDO... (PESO QUIETO)#");
+    } else {
+      snprintf(hint, sizeof(hint), "#808080 SIGUE > GUARDA EL PESO#");
+    }
+  }
+  // 4 líneas en el diseño A (288 px) y 3 en el B (194 px): lo pesado, el paso y la pista
+  const bool small = cfg.layout != 0;
+  if (st == core::GuideStep::Ready)
+    snprintf(g, n, "%s\n%s", now, hint);
+  else if (small)   // diseño B: solo el paso y la pista (la gráfica es más baja)
+    snprintf(g, n, "%s\n%s", now, hint);
+  else
+    snprintf(g, n, "#00C853 %s#\n#00C853 %s#\n%s\n%s", done[0], done[1], now, hint);
+}
+
+// Textos del paso: título, lista de pasos (al pesar), fila de abajo y botones
+static void pour_refresh() {
+  if (cfg.mode != M_POUR) return;
+  g_pour_dirty = false;
+  pour_sync_recipe();
+  const core::PourGuideState &s = pourGuide.state();
+  const core::GuideStep st = s.step;
+  const uint32_t now = millis();
+  const bool weigh = pour_weigh_phase(st);
+  const float target = pourGuide.targetWaterGrams();
+  const float net = g_raw - g_tare;
+  char cap[40], tgt[32], a[12], b[12];
+  tgt[0] = 0;
+
+  if (st == core::GuideStep::Ready)        snprintf(cap, sizeof(cap), "POUR OVER");
+  else if (st == core::GuideStep::Summary) snprintf(cap, sizeof(cap), s.yieldMeasured ? "YIELD \xC2\xB7 G" : "AGUA \xC2\xB7 G");
+  else snprintf(cap, sizeof(cap), "%u/10 %s", core::PourGuide::stepNumber(st), pour_step_name(st));
+  lv_label_set_text(cap_w, cap);
+  lv_label_set_text(cap_t, st == core::GuideStep::Summary ? "TOTAL" : "TIEMPO");
+
+  // Al pesar: la lista de pasos tapa la gráfica vacía (y la línea de depuración)
+  if (weigh) {
+    if (hist_n > 0 && t_state == T_ZERO) chart_clear();   // la curva del café anterior no asoma bajo la lista
+    static char g[400];
+    pour_checklist(g, sizeof(g));
+    lv_label_set_text(lbl_guide, g);
+    lv_obj_clear_flag(lbl_guide, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(lbl_dbg, LV_OBJ_FLAG_HIDDEN);
+  } else {
+    lv_obj_add_flag(lbl_guide, LV_OBJ_FLAG_HIDDEN);
+    if (cfg.debug) lv_obj_clear_flag(lbl_dbg, LV_OBJ_FLAG_HIDDEN);
+  }
+
+  // Fila de abajo: lo que falta del paso
+  switch (st) {
+    case core::GuideStep::Ready:  snprintf(tgt, sizeof(tgt), "OBJ %.0f", target); break;
+    case core::GuideStep::Bloom:
+      if (s.brewStartMs == 0) snprintf(tgt, sizeof(tgt), "BLOOM %.0fG", pourGuide.bloomTargetGrams());
+      else { fmt_ms(pourGuide.brewElapsedMs(now), a, sizeof(a)); snprintf(tgt, sizeof(tgt), "BL %s", a); }
+      break;
+    case core::GuideStep::Brew:
+      if (target - net > 0.5f) snprintf(tgt, sizeof(tgt), "FALTA %.0f", target - net);
+      else                     snprintf(tgt, sizeof(tgt), "OBJ %.0f", target);
+      break;
+    case core::GuideStep::Drawdown:
+      fmt_ms(s.pourEndMs ? pourGuide.brewElapsedMs(now) - s.pourEndMs : 0, a, sizeof(a));
+      snprintf(tgt, sizeof(tgt), "DD %s", a);
+      break;
+    case core::GuideStep::Yield:
+      if (s.yieldMeasured) snprintf(tgt, sizeof(tgt), "YIELD %.0f", s.yieldGrams);
+      else                 snprintf(tgt, sizeof(tgt), "SACA V60");
+      break;
+    case core::GuideStep::Summary:
+      fmt_ms(s.bloomEndMs, a, sizeof(a));
+      fmt_ms(t_acc_ms > s.pourEndMs ? t_acc_ms - s.pourEndMs : 0, b, sizeof(b));
+      snprintf(tgt, sizeof(tgt), "DD %s", b);
+      break;
+    default: break;
+  }
+  uint32_t tcol = C_WHITE;
+  const bool confirm = g_tare_confirm_ms && (millis() - g_tare_confirm_ms) < 3000;
+  if (!weigh && s.notice) { snprintf(tgt, sizeof(tgt), "%s", pour_notice_short(s.notice)); tcol = C_RED; }
+  set_text(lbl_tgt, cache_tgt, sizeof(cache_tgt), tgt);
+  lv_obj_set_style_text_color(lbl_tgt, lv_color_hex(tcol), 0);
+  if (st == core::GuideStep::Summary) {   // el bloom, en la fila del caudal
+    fmt_ms(s.bloomEndMs, a, sizeof(a));
+    char fb[24];
+    snprintf(fb, sizeof(fb), "BL %s", a);
+    set_text(lbl_flow, cache_f, sizeof(cache_f), fb);
+  }
+
+  // Botones: SIGUE dice la acción del paso; TARA pide confirmación para reiniciar los vertidos
+  const char *next = "SIGUE >";
+  switch (st) {
+    case core::GuideStep::Bloom:    next = s.brewStartMs ? "VERTER" : "SIGUE >"; break;
+    case core::GuideStep::Brew:     next = "FIN >"; break;
+    case core::GuideStep::Drawdown: next = "SECO >"; break;
+    case core::GuideStep::Yield:    next = "LISTO >"; break;
+    case core::GuideStep::Summary:  next = "OTRO >"; break;
+    default: break;
+  }
+  lv_label_set_text(lbl_timer_btn, next);
+  lv_label_set_text(lbl_btn0, confirm ? "TARA?" : "TARA");
+  lv_label_set_text(lbl_btn2, st == core::GuideStep::Ready ? "RECETA" : "ATR\xC3\x81S");
+}
+
+// Una muestra de la Dot en el pour-over guiado
+static void on_sample_pour(float w, float flow) {
+  cur_w = w; cur_flow = flow; have_weight = true;
+  g_raw = w;
+  pour_sync_recipe();
+  const float net = g_raw - g_tare;
+  pourGuide.onWeightSample(millis(), g_raw, net, flow, true);
+  const core::PourGuideState &s = pourGuide.state();
+  char buf[32];
+
+  const float shown = pour_shown_weight();
+  if (shown <= -1000)          snprintf(buf, sizeof(buf), "-999");
+  else if (fabsf(shown) >= 100) snprintf(buf, sizeof(buf), "%.0f", shown);
+  else                         snprintf(buf, sizeof(buf), "%.1f", shown);
+  seg_set(&seg_w, buf);
+  const bool brewing = s.step == core::GuideStep::Bloom || s.step == core::GuideStep::Brew ||
+                       s.step == core::GuideStep::Drawdown;
+  const float dose = pourGuide.doseGrams();
+  if (brewing && dose > 0.1f) snprintf(buf, sizeof(buf), "%.1f", fmaxf(0, net) / dose);
+  else                        snprintf(buf, sizeof(buf), "-.-");
+  seg_set(&seg_r, buf);
+  static uint8_t slow = 0;
+  if (++slow >= 3 && s.step != core::GuideStep::Summary) {   // en el resumen esa fila es del bloom
+    slow = 0;
+    snprintf(buf, sizeof(buf), "%.1f G/S", flow);
+    set_text(lbl_flow, cache_f, sizeof(cache_f), buf);
+  }
+
+  // Marco: rojo con un aviso; en los vertidos, ámbar a 10 g del agua objetivo y rojo al llegar
+  const float target = pourGuide.targetWaterGrams();
+  uint32_t col = C_BLACK;
+  if (s.notice) col = C_RED;
+  else if (s.step == core::GuideStep::Brew && t_state == T_RUN) {
+    if (net >= target) col = C_RED;
+    else if (net >= target - 10.0f) col = C_AMBER;
+  } else if (s.step == core::GuideStep::Bloom && s.brewStartMs != 0 && net >= pourGuide.bloomTargetGrams()) {
+    col = C_GREEN;
+  }
+  set_alert(col);
+
+  // Gráfica: 5 Hz mientras corre el cronómetro de la guía
+  if (t_state == T_RUN) {
+    sample_count++;
+    if (sample_count % (2 * decim) == 0) {
+      const float wmax = fmaxf(10.0f, target * 1.25f);
+      chart_add(-1, (int16_t)(fminf(fmaxf(flow, 0) / 12.0f, 1) * 1000),
+                (int16_t)(fminf(fmaxf(net, 0) / wmax, 1) * 1000));
+    }
+  }
+  if (g_pour_dirty) pour_refresh();
+}
+
+// Botones de la guía
+static void pour_next() { pour_sync_recipe(); pourGuide.rotate(1, millis()); pour_refresh(); }
+static void pour_back() { pour_sync_recipe(); pourGuide.rotate(-1, millis()); pour_refresh(); }
+static void pour_tare() {
+  pour_sync_recipe();
+  const core::GuideStep st = pourGuide.state().step;
+  const bool brewing = st == core::GuideStep::Bloom || st == core::GuideStep::Brew || st == core::GuideStep::Drawdown;
+  if (brewing && !(g_tare_confirm_ms && millis() - g_tare_confirm_ms < 3000)) {
+    g_tare_confirm_ms = millis();   // reiniciar los vertidos pide un segundo toque
+    pour_refresh();
+    return;
+  }
+  g_tare_confirm_ms = 0;
+  pourGuide.tare(millis());
+  pour_refresh();
+}
+
 // ================================================================ textos de la pantalla principal
 static void update_captions() {
+  if (cfg.mode == M_POUR) {   // pour-over guiado: el título es el paso
+    lv_obj_clear_flag(lbl_guide, LV_OBJ_FLAG_HIDDEN);
+    lv_label_set_text(cap_r, "RATIO 1:");
+    timer_btn_text();
+    pour_refresh();
+    return;
+  }
+  lv_obj_add_flag(lbl_guide, LV_OBJ_FLAG_HIDDEN);
+  if (lbl_btn2) lv_label_set_text(lbl_btn2, "RECETA");
+  if (lbl_btn0) lv_label_set_text(lbl_btn0, "TARA");
+  lv_label_set_text(cap_t, "TIEMPO");
+  lv_obj_set_style_text_color(lbl_tgt, lv_color_hex(C_WHITE), 0);
+  if (cfg.debug) lv_obj_clear_flag(lbl_dbg, LV_OBJ_FLAG_HIDDEN);
   char b[32];
   snprintf(b, sizeof(b), "%s \xC2\xB7 G", MODE_NAME[cfg.mode]);
   lv_label_set_text(cap_w, b);
@@ -412,6 +756,7 @@ static void update_status() {
 
 // ================================================================ datos: una muestra nueva
 static void on_sample(float w, float flow) {
+  if (cfg.mode == M_POUR) { on_sample_pour(w, flow); return; }   // pour-over guiado
   cur_w = w; cur_flow = flow; have_weight = true;
   char buf[32];
 
@@ -481,6 +826,13 @@ static void on_sample(float w, float flow) {
 
 // Simulacion (comando 'S'): espresso o vertidos segun el modo, a 10 Hz
 static void sim_cb(lv_timer_t *) {
+  if (g_msim) {   // báscula simulada a mano: el peso va hacia el objetivo al caudal fijado
+    float f = 0.0f;
+    if (g_msim_w < g_msim_target) { g_msim_w = fminf(g_msim_target, g_msim_w + g_msim_rate * 0.1f); f = g_msim_rate; }
+    else g_msim_w = g_msim_target;
+    on_sample(g_msim_w, f);
+    return;
+  }
   if (!g_sim) return;
   static float w = 0, t = -3;
   static int phase = 0;
@@ -503,7 +855,7 @@ static void sim_cb(lv_timer_t *) {
 // Procesa la muestra nueva de la Dot, si la hay. Devuelve true si proceso una.
 static bool sample_poll() {
   static uint32_t last_seq = 0;
-  if (g_sim) return false;
+  if (g_sim || g_msim) return false;
   BridgeSample s;
   bridge_get_sample(&s);
   if (s.seq == last_seq) return false;
@@ -527,7 +879,7 @@ static void on_sample_wake() {
 static void sample_hook() { lvgl_port_wake(); }
 
 static void data_cb(lv_timer_t *) {
-  if (!g_sim) {
+  if (!g_sim && !g_msim) {
     sample_poll();   // respaldo por si se perdiera un aviso
     if (!bridge_scale_connected() && have_weight) {
       have_weight = false;
@@ -551,10 +903,17 @@ static void data_cb(lv_timer_t *) {
   snprintf(buf, sizeof(buf), "%lu:%02lu", (unsigned long)(s / 60), (unsigned long)(s % 60));
   seg_set(&seg_t, buf);
   static uint32_t slow_ms = 0;
+  if (cfg.mode == M_POUR) {          // la guía: guardar al quedarse quieto el peso, avisos, yield
+    pour_sync_recipe();
+    pourGuide.service(millis());
+  }
   if (millis() - slow_ms > 250) {
     slow_ms = millis();
-    update_target_label();
+    if (cfg.mode == M_POUR) pour_refresh();   // el cronómetro del bloom, los avisos que caducan
+    else                    update_target_label();
     update_status();
+  } else if (cfg.mode == M_POUR && g_pour_dirty) {
+    pour_refresh();
   }
 }
 
@@ -602,6 +961,9 @@ static void apply_layout() {
   lv_canvas_set_buffer(canvas, cbuf, CV_W, cv_h, LV_IMG_CF_TRUE_COLOR);
   lv_obj_set_size(canvas, CV_W, cv_h);   // tamano fijo (evita el mosaico de lv_img)
   lv_obj_set_pos(lbl_dbg, CV_X + 4, (cfg.layout ? CV_Y_B : CV_Y_A) + 4);
+  // Lista de pasos de la guía: en el sitio de la gráfica (en el diseño B, debajo del estado DOT/WEN)
+  lv_obj_set_pos(lbl_guide, CV_X + 2, cfg.layout ? CV_Y_B + 70 : CV_Y_A + 2);
+  lv_obj_set_size(lbl_guide, CV_W - 4, cfg.layout ? cv_h - 72 : cv_h - 4);
   if (cfg.debug) lv_obj_clear_flag(lbl_dbg, LV_OBJ_FLAG_HIDDEN);
   else           lv_obj_add_flag(lbl_dbg, LV_OBJ_FLAG_HIDDEN);
   lv_obj_update_layout(scr_main);
@@ -657,7 +1019,15 @@ static void go(lv_obj_t *s) { lv_scr_load(s); }
 
 // ================================================================ pantalla principal
 static void main_btn_cb(lv_event_t *e) {
-  switch ((intptr_t)lv_event_get_user_data(e)) {
+  const intptr_t id = (intptr_t)lv_event_get_user_data(e);
+  if (cfg.mode == M_POUR && id <= 2) {       // pour-over guiado
+    if (id == 0) pour_tare();
+    else if (id == 1) pour_next();
+    else if (pourGuide.state().step != core::GuideStep::Ready) pour_back();
+    else { extern void build_recipe(); build_recipe(); go(scr_recipe); }
+    return;
+  }
+  switch (id) {
     case 0:                                   // TARA
       if (!g_sim) bridge_tare();
       if (t_state == T_ZERO) armed = true;
@@ -729,9 +1099,19 @@ static void build_main() {
   lv_obj_set_style_bg_opa(lbl_dbg, LV_OPA_50, 0);
 
   // Botones dentro del marco (y <= 585) y por debajo de los secundarios del diseno B (tinta hasta 384)
-  mk_btn(scr_main, 746, 388, 130, 96, &font_bebas_56, "TARA", main_btn_cb, 0);
+  mk_btn(scr_main, 746, 388, 130, 96, &font_bebas_56, "TARA", main_btn_cb, 0, &lbl_btn0);
   mk_btn(scr_main, 880, 388, 130, 96, &font_bebas_56, "INICIO", main_btn_cb, 1, &lbl_timer_btn);
-  mk_btn(scr_main, 746, 490, 130, 96, &font_bebas_56, "RECETA", main_btn_cb, 2);
+  mk_btn(scr_main, 746, 490, 130, 96, &font_bebas_56, "RECETA", main_btn_cb, 2, &lbl_btn2);
+
+  // Pour-over guiado: las instrucciones del paso, encima de la gráfica (debajo de la línea de depuración)
+  lbl_guide = mk_label(scr_main, &font_bebas_56, C_WHITE, "");
+  lv_label_set_long_mode(lbl_guide, LV_LABEL_LONG_CLIP);
+  lv_obj_set_style_bg_color(lbl_guide, lv_color_hex(C_BLACK), 0);
+  lv_obj_set_style_bg_opa(lbl_guide, LV_OPA_COVER, 0);   // tapa la gráfica vacía mientras se pesa
+  lv_obj_set_style_pad_left(lbl_guide, 16, 0);
+  lv_obj_set_style_pad_top(lbl_guide, 10, 0);
+  lv_label_set_recolor(lbl_guide, true);                  // lo pesado en verde, los avisos en rojo
+  lv_obj_add_flag(lbl_guide, LV_OBJ_FLAG_HIDDEN);
   mk_btn(scr_main, 880, 490, 130, 96, &font_bebas_56, "MEN\xC3\x9A", main_btn_cb, 3);
 
   frame[0] = mk_rect(scr_main, 0, 0, SCR_W, BORDER);
@@ -751,6 +1131,8 @@ static lv_obj_t *menu_btn[4];
 static void set_mode(uint8_t m) {
   if (cfg.mode != m) { cfg.mode = m; cfg_dirty = true; cfg_save(); }
   bridge_set_enabled(cfg.mode == M_WEN);
+  pourGuide.reset();                 // la guía vuelve a la receta (sin tocar la tara)
+  g_tare_confirm_ms = 0;
   update_captions();
   timer_reset();
   for (int i = 0; i < 3; i++) btn_on(menu_btn[i], i == cfg.mode);
@@ -992,7 +1374,8 @@ static void chk_box(lv_obj_t *o, lv_area_t *b) {
   const lv_font_t *f = lv_obj_get_style_text_font(o, LV_PART_MAIN);
   lv_point_t sz;
   lv_txt_get_size(&sz, lv_label_get_text(o), f, lv_obj_get_style_text_letter_space(o, LV_PART_MAIN),
-                  lv_obj_get_style_text_line_space(o, LV_PART_MAIN), LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+                  lv_obj_get_style_text_line_space(o, LV_PART_MAIN), LV_COORD_MAX,
+                  lv_label_get_recolor(o) ? LV_TEXT_FLAG_RECOLOR : LV_TEXT_FLAG_NONE);
   int cw = lv_area_get_width(b);
   lv_text_align_t al = lv_obj_get_style_text_align(o, LV_PART_MAIN);
   int x = b->x1;
@@ -1054,7 +1437,7 @@ static bool chk_ok_overlap(lv_obj_t *a, lv_obj_t *b) {
   for (lv_obj_t *f : frame) if (a == f || b == f) return true;
   if (a == canvas || b == canvas) {
     lv_obj_t *o = (a == canvas) ? b : a;
-    return o == lbl_dot || o == lbl_app || o == lbl_dbg;
+    return o == lbl_dot || o == lbl_app || o == lbl_dbg || o == lbl_guide;
   }
   return false;
 }
@@ -1099,6 +1482,17 @@ static void check_all() {
       lv_label_set_text(lbl_flow, "-12.5 G/S");
       lv_label_set_text(lbl_temp, "100.0\xC2\xB0" "C");
       lv_label_set_text(lbl_tgt, m == M_POUR ? "BLOOM 150G" : "OBJ 99.9");
+      if (m == M_POUR) {   // pour-over guiado: el paso más largo y la lista de pasos del peor caso
+        lv_label_set_text(cap_w, "5/10 CAFE MOLIDO");
+        lv_obj_add_flag(lbl_dbg, LV_OBJ_FLAG_HIDDEN);   // al pesar, la lista tapa la línea de depuración
+        lv_obj_clear_flag(lbl_guide, LV_OBJ_FLAG_HIDDEN);
+        lv_label_set_text(lbl_guide, lay ? "> QUITA EL VASO Y PON EL SERVER\n"
+                                           "#FF1744 CAF\xC3\x89 EN EL FILTRO: NO SE VUELVE#"
+                                         : "#00C853 VASO 999.9G    GRANOS 99.9G#\n"
+                                           "#00C853 SERVER 999.9G    V60 999.9G#\n"
+                                           "> QUITA EL VASO Y PON EL SERVER\n"
+                                           "#FF1744 CAF\xC3\x89 EN EL FILTRO: NO SE VUELVE#");
+      }
       for (const char *w : {"-99.9", "-999", "2000"}) {
         for (const char *r : {"99.9", "-.-"}) {
           strcpy(t, w); seg_set(&seg_w, t);
@@ -1108,8 +1502,24 @@ static void check_all() {
           chk_screen(scr_main, nm);
         }
       }
-      if (m == M_POUR)
-        for (const char *g : {"OBJ 1200", "BLOOM 120"}) { lv_label_set_text(lbl_tgt, g); chk_screen(scr_main, "MAIN tgt"); }
+      if (m == M_POUR) {
+        // Preparando: sin lista; la fila de abajo y los botones con sus textos más largos
+        lv_obj_add_flag(lbl_guide, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(lbl_dbg, LV_OBJ_FLAG_HIDDEN);
+        for (const char *g : {"OBJ 1200", "BLOOM 120G", "FALTA 1200", "BL 59:59", "DD 59:59", "SACA V60",
+                              "YIELD 1200", "NO VUELVE", "NO TARA"}) {
+          lv_label_set_text(lbl_tgt, g); chk_screen(scr_main, "MAIN tgt");
+        }
+        lv_label_set_text(lbl_flow, "BL 59:59");
+        for (const char *bt : {"SIGUE >", "VERTER", "FIN >", "SECO >", "LISTO >", "OTRO >"}) {
+          lv_label_set_text(lbl_timer_btn, bt); chk_screen(scr_main, "MAIN botones");
+        }
+        lv_label_set_text(lbl_btn0, "TARA?");
+        lv_label_set_text(lbl_btn2, "ATR\xC3\x81S");
+        chk_screen(scr_main, "MAIN botones");
+        lv_label_set_text(lbl_btn0, "TARA");
+        lv_label_set_text(lbl_btn2, "RECETA");
+      }
     }
   chk_screen(scr_menu, "MENU");
   // Recetas con los valores maximos
@@ -1161,6 +1571,7 @@ void setup() {
   Serial.begin(921600);
   delay(100);
   Serial.println("\n[UI] Timemore Dot Panel v" FW_VERSION " arrancando");
+  pourGuide.setHost(&panelPourHost);   // pour-over guiado del núcleo
   cfg_load();
   Serial.printf("[CFG] modo %s, brillo %u, dise\xC3\xB1o %c\n", MODE_NAME[cfg.mode], cfg.bright,
                 cfg.layout ? 'B' : 'A');
@@ -1239,6 +1650,23 @@ void loop() {
       g_sim = !g_sim;
       Serial.printf("[UI] datos simulados %s\n", g_sim ? "ACTIVADOS" : "desactivados");
       if (lvgl_port_lock(100)) { timer_reset(); lvgl_port_unlock(); }
+    }
+    else if (c == '=' || c == '+' || c == '*') {      // báscula simulada a mano (como en el OLED)
+      const float v = Serial.parseFloat();
+      if (lvgl_port_lock(200)) {
+        if (c == '=' && v < 0) { g_msim = false; Serial.println("[SIM] bascula simulada apagada"); }
+        else if (c == '=') { g_msim = true; g_msim_w = g_msim_target = v; Serial.printf("[SIM] peso %.1f g\n", v); }
+        else if (c == '+') { if (!g_msim) { g_msim = true; g_msim_w = g_msim_target = cur_w; }
+                             g_msim_target = g_msim_w + v; Serial.printf("[SIM] vertido de %.1f g\n", v); }
+        else if (v > 0.05f) { g_msim_rate = v; Serial.printf("[SIM] caudal %.1f g/s\n", v); }
+        lvgl_port_unlock();
+      }
+    }
+    else if (c == '>' || c == '<' || c == '.') {      // botones de la guía simulados: SIGUE, ATRÁS, TARA
+      if (cfg.mode == M_POUR && lvgl_port_lock(200)) {
+        if (c == '>') pour_next(); else if (c == '<') pour_back(); else pour_tare();
+        lvgl_port_unlock();
+      }
     }
     else if (c == 'M') {                               // cambiar de modo (pruebas)
       if (lvgl_port_lock(100)) { set_mode((cfg.mode + 1) % 3); lvgl_port_unlock(); }
