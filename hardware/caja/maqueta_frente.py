@@ -21,10 +21,10 @@ import Part
 import Mesh
 
 # ---------------------------------------------------------------- parámetros
-GLASS_W, GLASS_H = 193.0, 111.0   # cristal táctil de la 7B (MEDIR)
-GLASS_T = 6.0                     # grosor del cristal + panel hasta la placa (MEDIR); fondo del marco trasero
-VIEW_W, VIEW_H = 156.0, 92.0      # ventana visible: área activa 1024×600 (~154×90) + 1 mm (MEDIR)
-VIEW_DX, VIEW_DY = 0.0, 0.0       # desplazamiento del área activa respecto al centro del cristal (MEDIR)
+GLASS_W, GLASS_H = 192.96, 110.76 # cristal táctil de la 7B (plano de Waveshare 2025-10-25, esquinas R7.88)
+GLASS_T = 5.0                     # cristal + LCD ("TP+LCD 5.00" en el plano); fondo del marco trasero
+VIEW_W, VIEW_H = 157.9, 89.7       # área visible 154.88 x 86.72 (plano) + 1.5 mm por lado
+VIEW_DX, VIEW_DY = 0.0, -1.02     # el área visible queda 1.02 mm por debajo del centro del cristal (bordes 11.00 y 13.04)
 FIT = 0.4                         # holgura del cristal en su marco, por lado
 
 PLATE_T = 3.0                     # grosor del frente
@@ -92,18 +92,36 @@ def front(variant):
     for (ex, ey) in encs:
         hole = Part.makeCylinder(ENC_HOLE / 2.0, PLATE_T + 2, App.Vector(ex, ey, -1))
         body = body.cut(hole)
-    # Patas en los dos extremos
-    body = body.fuse(leg(6.0, ph)).fuse(leg(pw - 6.0 - LEG_T, ph))
-    return body.removeSplitter(), (pw, ph)
+    # Patas en los bordes, fuera del cristal
+    body = body.fuse(leg(0.0, ph)).fuse(leg(pw - LEG_T, ph))
+    return body.removeSplitter(), (pw, ph), (gx + gw / 2.0, gy + gh / 2.0)
 
 
 # ---------------------------------------------------------------- salida
+# Modelo de Waveshare (ref/, fuera del repo): para comprobar el encaje
+REF = os.path.join(HERE, "ref")
+DISPLAY = None
+DISPLAY_ZC = 1.02     # centro del cristal en Z del STEP (-54.36..56.40)
+DISPLAY_FRONT = 0.8  # cara del cristal en Y del STEP
+_step = os.path.join(REF, "ESP32-S3-Touch-LCD-7B.stp")
+if os.path.exists(_step):
+    DISPLAY = Part.read(_step)
+
 doc = App.newDocument("maqueta_frente")
 for v in ("derecha", "debajo"):
-    shape, (w, h) = front(v)
+    shape, (w, h), gc = front(v)
     obj = doc.addObject("Part::Feature", "frente_" + v)
     obj.Shape = shape
     out = os.path.join(HERE, "maqueta_frente_%s.stl" % v)
     Mesh.export([obj], out)
     print("frente %-8s %.0f x %.0f mm, volumen %.0f cm3 -> %s" % (v, w, h, shape.Volume / 1000.0, out))
+    if DISPLAY is not None:   # vista de comprobación con la 7B real dentro (no se imprime)
+        d = DISPLAY.copy()
+        d.rotate(App.Vector(0, 0, 0), App.Vector(1, 0, 0), -90)   # STEP: Y = fondo, Z = alto -> Y = alto, Z = fondo
+        d.translate(App.Vector(gc[0], gc[1] - DISPLAY_ZC, PLATE_T + DISPLAY_FRONT))
+        inter = shape.common(d).Volume
+        print("  con la pantalla: interferencia %.1f mm3" % inter)
+        both = doc.addObject("Part::Feature", "pantalla_" + v)
+        both.Shape = d
+        Mesh.export([both], os.path.join(REF, "pantalla_en_%s.stl" % v))
 doc.recompute()
