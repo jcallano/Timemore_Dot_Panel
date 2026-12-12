@@ -1,1 +1,6 @@
-ok
+Traceback (most recent call last):
+  File "C:\Users\jcall\Timemore_Dot_Panel\hardware\caja\modulo_zumbador.py", line 50, in <module>
+    main()
+  File "C:\Users\jcall\Timemore_Dot_Panel\hardware\caja\modulo_zumbador.py", line 46, in main
+    doc.saveAs(os.path.join(HERE, "modulo_zumbador.FCStd"))
+OSError: Failed to write all data to file Permission denied

@@ -72,7 +72,10 @@ def main():
             for i, s in enumerate(mods["GX16"]):
                 feature(doc, ("GX16_PT100", "GX16_celda")[i], s, rns["C_METAL"], g)
             feature(doc, "Interruptor", mods["Interruptor"], rns["C_BLACK"], g)
-            feature(doc, "Zumbador", mods["Zumbador"], rns["C_BLACK"], g)
+            gz = doc.addObject("App::DocumentObjectGroup", "Modulo_zumbador")
+            g.addObject(gz)
+            for n, s, col in ns["buzzer_module_parts"]():
+                feature(doc, "Zumbador_" + n, s, col, gz)
             feature(doc, "Alargador_USB", mods["USB_panel"], rns["C_BLACK"], g)
         doc.recompute()
         Gui.updateGui()

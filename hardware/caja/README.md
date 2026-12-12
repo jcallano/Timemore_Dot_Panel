@@ -48,7 +48,7 @@ La maqueta del frente (`maqueta_frente.py`) queda como referencia.
 - **Trasera, vista desde detrás, de izquierda a derecha:**
   - USB-C de la DevKitC ("COPRO");
   - alargador USB-C de la 7B ("PANTALLA");
-  - rejilla del zumbador (alojamiento de Ø12,4 por dentro);
+  - rejilla del zumbador. Por dentro, el módulo Keyes (21 × 29,5 mm) va en vertical con el conector arriba: el zumbador entra en un aro de Ø12,4 apoyado en la pared y la placa se atornilla a dos postes con M2.5 rosca chapa;
   - GX16 de la célula ("CELDA");
   - GX16 de la PT100 ("PT100");
   - USB-C de carga del UPS ("CARGA"), con el interruptor ON/OFF encima.
@@ -65,7 +65,7 @@ Las variables están arriba en `caja.py`.
 | MAX31865 y NAU7802 (placa) | `MAX_POCKET`, `NAU_POCKET` | 28,5 × 25,5 y 30 × 28 mm |
 | Placa de rieles (tamaño y agujeros) | `RAILS`, `RAILS_HOLE_IN` | 60 × 40 mm, agujeros a 2 mm de los bordes |
 | Rosca de los EC11 | `ENC_HOLE` | Ø7,4 |
-| Zumbador | `BUZZER` | Ø12 |
+| Módulo del zumbador (agujeros desde el borde del conector) | `BUZ_HOLE_IN` | 3,5 mm (placa, agujeros y alto ya medidos) |
 
 **Orientación de la 7B:** se ha supuesto que, vista de frente, sus USB-C quedan a la derecha y la fila de conectores HY2.0 a la izquierda (como en el STEP). Comprobarlo con la placa.
 
@@ -85,7 +85,7 @@ Las variables están arriba en `caja.py`.
    - la 7B en su cajeado, con el cristal hacia la ventana;
    - los 4 pisadores con una tira de espuma de 1 mm bajo el pie, con M3 × 8;
    - los encoders con su tuerca.
-3. **Trasera:** los GX16, el interruptor, el zumbador y el alargador USB-C.
+3. **Trasera:** los GX16, el interruptor, el módulo del zumbador (2 × M2.5 × 6 rosca chapa) y el alargador USB-C.
 4. **Base:**
    - el UPS (M2.5 × 6);
    - la DevKitC en su tope y su nervio, con una brida;

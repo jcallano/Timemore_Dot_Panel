@@ -95,7 +95,8 @@ def main():
     for i, g in enumerate(mods["GX16"]):
         add("GX16_%d" % (i + 1), g, C_METAL, True)
     add("Interruptor", mods["Interruptor"], C_BLACK, True)
-    add("Zumbador", mods["Zumbador"], C_BLACK, True)
+    for n, s, col in ns["buzzer_module_parts"]():
+        add("Zumbador_" + n, s, col, True)
     add("USB_panel", mods["USB_panel"], C_BLACK, True)
     doc.recompute()
     pump()

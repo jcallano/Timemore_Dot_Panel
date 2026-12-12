@@ -104,7 +104,16 @@ SWITCH = (-78.0, 58.0, 13.2, 19.4)   # basculante KCD1 típico, en vertical (MED
 GX16_D = 16.2
 GX16_PT100 = (-42.0, 42.0)
 GX16_CELDA = (-12.0, 42.0)
-BUZZER = (20.0, 42.0, 12.4, 6.0)     # zumbador Ø12: alojamiento por dentro y rejilla
+BUZZER = (20.0, 42.0, 12.4, 6.0)     # zumbador Ø12: aro de centrado por dentro y rejilla
+# Módulo Keyes de zumbador activo (medido): placa 21 x 29,5, zumbador de Ø12 con 12 mm de alto contando la
+# placa, su centro a 23 mm del extremo del conector. Va en vertical con el conector arriba y el zumbador
+# apoyado en la pared: dos postes a los agujeros de Ø3 (16 mm entre centros) con M2.5 rosca chapa.
+BUZ_PCB_W, BUZ_PCB_L, BUZ_PCB_T = 21.0, 29.5, 1.6
+BUZ_STACK = 12.0                      # cara del zumbador a cara trasera de la placa
+BUZ_TO_TOP = 23.0                     # centro del zumbador al borde del conector
+BUZ_HOLE_PITCH = 16.0
+BUZ_HOLE_IN = 3.5                     # centro de los agujeros desde el borde del conector (MEDIR)
+BUZ_POST_D, BUZ_PILOT_D, BUZ_PILOT_L = 5.0, 2.1, 6.0   # Ø5: entre los postes queda el conector
 USBX = (47.0, 64.0, 12.6, 6.8, 24.0) # alargador USB-C de panel para la 7B: hueco y entre tornillos (MEDIR)
 LABELS = True
 FONT = "C:/Windows/Fonts/arialbd.ttf"
@@ -278,6 +287,12 @@ def body_features(body, outer):
     ring.rotate(App.Vector(0, 0, 0), App.Vector(1, 0, 0), 90)
     ring.translate(App.Vector(bx, D - T + 0.01, bz))
     body = body.fuse(ring.extrude(App.Vector(0, -bdepth, 0)))
+    # postes del módulo: llegan a la cara de la placa del lado del zumbador
+    post_l = BUZ_STACK - BUZ_PCB_T
+    for (hx, hz) in buzzer_holes():
+        body = body.fuse(cyl(BUZ_POST_D / 2.0, post_l + 0.5, App.Vector(hx, D - T + 0.5, hz), App.Vector(0, -1, 0)))
+        body = body.cut(cyl(BUZ_PILOT_D / 2.0, BUZ_PILOT_L + 0.1,
+                            App.Vector(hx, D - T - post_l - 0.1, hz), App.Vector(0, 1, 0)))
     for (gx, gz) in [(0, 0)] + [(3.6 * math.cos(a * math.pi / 3), 3.6 * math.sin(a * math.pi / 3)) for a in range(6)]:
         body = body.cut(back_cut(bx + gx, bz + gz, Part.Face(Part.Wire(Part.makeCircle(0.9)))))
 
@@ -394,6 +409,67 @@ def make_base():
         base = base.cut(cyl(RAILS_PILOT_D / 2.0, RAILS_PILOT_L + 0.1,
                             App.Vector(px, py, T + RAILS_LIFT - RAILS_PILOT_L)))
     return base.removeSplitter()
+
+
+def buzzer_module_local():
+    """Módulo Keyes del zumbador, detallado, en su sistema propio: placa en el plano XZ con la cara de los
+    componentes en y = 0 (ellos en y > 0), x = 0 en el eje, z = 0 en el borde del lado del zumbador y el
+    conector en z = BUZ_PCB_L. Devuelve [(nombre, sólido, color)]."""
+    w, l, t = BUZ_PCB_W, BUZ_PCB_L, BUZ_PCB_T
+    zc = l - BUZ_TO_TOP                                   # centro del zumbador
+    can_h = BUZ_STACK - t
+    hz = l - BUZ_HOLE_IN
+    # placa con las esquinas redondeadas (r 1) y los dos agujeros de Ø3
+    f = rrect(w, l, 1.0)
+    f.rotate(App.Vector(0, 0, 0), App.Vector(1, 0, 0), 90)          # XY -> XZ (la normal queda en -Y)
+    f.translate(App.Vector(0, 0, l / 2.0))
+    pcb = f.extrude(App.Vector(0, -t, 0))
+    for sx in (-1, 1):
+        pcb = pcb.cut(cyl(1.5, t + 2, App.Vector(sx * BUZ_HOLE_PITCH / 2.0, 1.0, hz), App.Vector(0, -1, 0)))
+        ring = cyl(2.4, 0.05, App.Vector(sx * BUZ_HOLE_PITCH / 2.0, 0, hz), App.Vector(0, 1, 0)).cut(
+            cyl(1.5, 1, App.Vector(sx * BUZ_HOLE_PITCH / 2.0, -0.5, hz), App.Vector(0, 1, 0)))
+        pcb = pcb.fuse(ring)
+    # zumbador: cuerpo negro con el borde superior achaflanado, pegatina blanca y agujero de sonido
+    can = cyl(6.0, can_h, App.Vector(0, 0, zc), App.Vector(0, 1, 0))
+    top_edges = [e for e in can.Edges if abs(e.BoundBox.YMin - can_h) < 1e-6 and abs(e.BoundBox.YMax - can_h) < 1e-6]
+    can = can.makeChamfer(0.6, top_edges)
+    can = can.cut(cyl(1.0, 2.0, App.Vector(0, can_h - 1.5, zc), App.Vector(0, 1, 0)))
+    seal = cyl(5.0, 0.15, App.Vector(0, can_h, zc), App.Vector(0, 1, 0))
+    # conector acodado de 3 pines (paso 2,54), boca hacia el borde
+    housing = box(-4.95, 0, l - 6.0, 9.9, 5.8, 6.4)
+    housing = housing.cut(box(-4.2, 0.8, l - 4.5, 8.4, 4.2, 5.0))          # boca
+    pins = []
+    for i in (-1, 0, 1):
+        x = i * 2.54
+        pins.append(box(x - 0.32, -2.5, l - 8.6, 0.64, 2.5 + 3.1, 0.64))        # baja a la placa
+        pins.append(box(x - 0.32, 2.5, l - 8.6, 0.64, 0.64, 7.5))               # entra en la carcasa
+        pins.append(cyl(0.9, 0.05, App.Vector(x, 0, l - 8.3), App.Vector(0, 1, 0)))  # pad
+    # transistor SOT-23 y la serigrafía no: solo el encapsulado
+    sot = box(7.0, 0, zc - 2.5, 1.3, 1.0, 2.9)                   # a la derecha del zumbador
+    return [("Placa", pcb.removeSplitter(), (0.80, 0.10, 0.10)),
+            ("Cuerpo_zumbador", can, (0.08, 0.08, 0.09)),
+            ("Pegatina", seal, (0.92, 0.92, 0.90)),
+            ("Conector", housing, (0.95, 0.94, 0.90)),
+            ("Pines", Part.makeCompound(pins), (0.85, 0.70, 0.30)),
+            ("Transistor", sot, (0.10, 0.10, 0.10))]
+
+
+def buzzer_module_parts():
+    """El módulo colocado en la caja: componentes hacia la pared trasera, zumbador en la rejilla."""
+    bx, bz = BUZZER[0], BUZZER[1]
+    yp = D - T - 0.01 - (BUZ_STACK - BUZ_PCB_T)
+    out = []
+    for name, s, col in buzzer_module_local():
+        s = s.copy()
+        s.translate(App.Vector(bx, yp, bz - (BUZ_PCB_L - BUZ_TO_TOP)))
+        out.append((name, s, col))
+    return out
+
+
+def buzzer_holes():
+    bx, bz = BUZZER[0], BUZZER[1]
+    hz = bz + BUZ_TO_TOP - BUZ_HOLE_IN
+    return [(bx - BUZ_HOLE_PITCH / 2.0, hz), (bx + BUZ_HOLE_PITCH / 2.0, hz)]
 
 
 def rails_holes():
@@ -517,7 +593,16 @@ def small_modules():
     out["Interruptor"] = box(sx - sw / 2 + 0.2, D - T - 18.0, sz - sh / 2 + 0.2, sw - 0.4, 18.0 + T, sh - 0.4).fuse(
         box(sx - sw / 2 - 1.0, D, sz - sh / 2 - 1.0, sw + 2.0, 2.5, sh + 2.0))
     bx, bz, bd, bdepth = BUZZER
-    out["Zumbador"] = cyl(bd / 2.0 - 0.1, 9.5, App.Vector(bx, D - T - 0.01, bz), App.Vector(0, -1, 0))
+    yw = D - T - 0.01                                   # cara interior de la pared
+    yp = yw - (BUZ_STACK - BUZ_PCB_T)                   # cara de la placa del lado del zumbador
+    ztop = bz + BUZ_TO_TOP
+    pcb = box(bx - BUZ_PCB_W / 2, yp - BUZ_PCB_T, ztop - BUZ_PCB_L, BUZ_PCB_W, BUZ_PCB_T, BUZ_PCB_L)
+    for (hx, hz) in buzzer_holes():
+        pcb = pcb.cut(cyl(1.5, 5.0, App.Vector(hx, yp + 1.0, hz), App.Vector(0, -1, 0)))
+    can = cyl(bd / 2.0 - 0.2, yw - yp, App.Vector(bx, yp, bz), App.Vector(0, 1, 0))
+    conn = box(bx - 5.0, yp, ztop - 7.0, 10.0, 6.0, 6.5)            # conector acodado (3 pines)
+    plug = box(bx - 6.0, yp - 3.0, ztop - 0.5, 12.0, 11.0, 16.0)    # clavija y cables hacia arriba
+    out["Zumbador"] = pcb.fuse([can, conn, plug])
     ux, uz, uw, uh, up = USBX
     out["USB_panel"] = box(ux - uw / 2 + 0.3, D - T - 20.0, uz - uh / 2 + 0.3, uw - 0.6, 20.0 + T, uh - 0.6).fuse(
         box(ux - up / 2 - 4, D, uz - 5, up + 8, 1.6, 10))
