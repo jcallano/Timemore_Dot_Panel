@@ -74,7 +74,7 @@ Panel de control físico, independiente y de código abierto para la báscula **
 | 8b | **Segunda 18650 de repuesto** + **cargador externo** | Se carga fuera mientras la otra está en uso | Por comprar (cargador opcional si ya hay uno) |
 | 8c | **Placa de protección 1S** (DW01 + MOSFET, ≥ 3 A), si las celdas no traen protección propia | Protección contra cortocircuito y sobredescarga de la celda | ~0.5 USD |
 | 9 | **Interruptor basculante** de panel (≥ 3 A), en serie con el positivo de la batería | Corte total para almacenamiento. Los deslizantes pequeños (SS12D00, 0.5 A) no aguantan los ~0.7 A del sistema. | ✅ Pedido (anotar su tamaño para el hueco de la caja) |
-| 10 | **Kit de cables PH2.0** (2, 3, 4, 5 y 6 pines, 15 cm, 26 AWG) | Batería → placa (2 pines), I2C → coprocesador (4 pines), 5 V → coprocesador, conectores de sensor | ✅ Pedido (OMR 3.52) |
+| 10 | **Kit de cables PH2.0** (2, 3, 4, 5 y 6 pines, 15 cm, 26 AWG) | **No encaja en la 7B** (sus conectores son HY2.0, 2026-12-12). Sirve dentro de la caja para los módulos (encoders, MAX31865, zumbador) | ✅ Pedido (OMR 3.52) |
 | 11 | Caja impresa en **PETG** (Creality K1 Max) | Carcasa | Filamento |
 | 12 | **Insertos roscados de latón M2 / M2.5 / M3** (kit surtido) + tornillos Allen M2.5 y M3 | Roscas metálicas en la caja impresa: placa de 7", MAX31865, tapa trasera | Por comprar (~6–10 USD) |
 | 13 | **Soldador Aneng SL108** con punta para insertos | Montaje de los insertos y soldaduras (pines del MAX31865, conector GX16) | ✅ Comprado |
@@ -88,15 +88,16 @@ Panel de control físico, independiente y de código abierto para la báscula **
 
 ### 2.3. Conexiones
 
-**Placa de 7" ESP32-S3-Touch-LCD-7B (lo accesible según la wiki de Waveshare):**
+**Placa de 7" ESP32-S3-Touch-LCD-7B** (comprobado con la placa el 2026-12-12):
+
+Los conectores de la fila del borde son de **2,0 mm con lengüeta de cierre (tipo HY2.0), no PH2.0**: el kit PH2.0 no encaja. La placa trae sus cables, con **dupont macho** en el otro extremo. Rótulos, en el orden de la serigrafía: **UART2** 3V3 · GND · RX · TX — **I2C** 3V3 · GND · SDA · SCL — **GPIO** 3V3 · GND · GP6 — **CAN** L · H — **RS-485** A · B — **POWER** GND · 5V.
 
 | Interfaz | Conector | GPIO | Uso en el panel |
 | :--- | :--- | :--- | :--- |
-| **I2C** | PH2.0 | **SDA 8 / SCL 9** | Enlace con el coprocesador (esclavo en **0x42**). Compartido con el táctil (GT911, 0x5D) y el expansor de E/S. **Direcciones ocupadas: 0x24 y 0x5D.** |
-| **Salida de 5 V** | PH2.0 | — | **Alimentación del coprocesador** (DevKitC, pin 5V) |
-| Sensor | PH2.0 a pines de 2.54 mm | Por confirmar | Opcional: línea de "datos listos" desde el coprocesador |
-| ADC | PH2.0 | Por confirmar | Sin usar (la batería ya se mide por el expansor) |
-| Batería | PH2.0 | — | 18650 a través del interruptor |
+| **I2C** | HY2.0, 4 pines | **SDA 8 / SCL 9** | Enlace con el coprocesador (esclavo en **0x42**). Compartido con el táctil (GT911, 0x5D) y el expansor de E/S. **Direcciones ocupadas: 0x24 y 0x5D.** Su 3V3 no se conecta. |
+| **POWER (salida de 5 V)** | HY2.0, 2 pines | — | **Alimentación del coprocesador** (DevKitC, pin 5V) |
+| **GPIO** | HY2.0, 3 pines | **6** | Opcional: línea de "datos listos" o de despertar desde el coprocesador |
+| Batería | Conector aparte, más grande (por confirmar tipo y polaridad) | — | 18650 a través del interruptor |
 | USB-C (nativo) | — | 19 / 20 | Programación y alimentación |
 | USB-C (USB-UART) | — | — | Programación, consola y carga de la batería |
 | Ocupados por la pantalla | — | 0, 1, 2, 3, 5, 7, 10, 14, 17, 18, 21, 38–42, 45–48 | No disponibles |
@@ -140,9 +141,9 @@ Si el módulo lleva transistor (PNP tipo S8550), alimentarlo a **3V3**: a 5 V no
 
 | DevKitC | Posición | → Placa 7B |
 | :--- | :--- | :--- |
-| **GPIO 8** (SDA) / **GPIO 9** (SCL) / GND | J1-12 / J1-15 / J1-22 | Conector PH2.0 I2C: SDA / SCL / GND. Esclavo en **0x42** |
-| **5V** | J1-21 | Salida PH2.0 de **5 V** de la 7B |
-| GPIO 14 ("datos listos", opcional) | J1-20 | Conector de sensor de la 7B (por confirmar) |
+| **GPIO 8** (SDA) / **GPIO 9** (SCL) / GND | J1-12 / J1-15 / J1-22 | Conector I2C (HY2.0): SDA / SCL / GND. Esclavo en **0x42** |
+| **5V** | J1-21 | Conector POWER (HY2.0) de **5 V** de la 7B |
+| GPIO libre ("datos listos", opcional; el 14 alimenta ahora el MAX31865) | — | Conector GPIO de la 7B: GP6 |
 
 - **No conectar el pin 3V3 del conector I2C de la 7B:** cada placa usa su propio regulador.
 - No conectar a la vez el **USB de la DevKitC** y el **5 V de la 7B** hasta comprobarlo en el paso 3.
