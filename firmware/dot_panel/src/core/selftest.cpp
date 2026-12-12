@@ -17,6 +17,7 @@
 #include "power.h"
 #include "temperature.h"
 #include "copro_protocol.h"
+#include "ota_image.h"
 
 namespace {
 
@@ -982,6 +983,40 @@ void testCopro() {
         "Copro: patrones de pitido (dos pitidos de 2,5 kHz; uno que no existe)");
 }
 
+void testOta() {
+  g_print("[TEST] Imagen de firmware por OTA (core/ota_image)");
+  uint8_t img[64] = {0};
+  img[0] = 0xE9; img[0x20] = 0x32; img[0x21] = 0x54; img[0x22] = 0xCD; img[0x23] = 0xAB;
+  check(ota::looksLikeAppImage(img, sizeof(img)), "OTA: cabecera de aplicacion ESP32 -> vale");
+  img[0x22] = 0;
+  check(!ota::looksLikeAppImage(img, sizeof(img)) && !ota::looksLikeAppImage(img, 0x20),
+        "OTA: sin esp_app_desc_t o demasiado corta -> no vale");
+
+  // Marca de prueba (no es la de ningun firmware: estas cadenas acaban en los dos binarios)
+  ota::TagScanner sc;
+  const char* tag = "@@DOTFW=PRUEBA@@";
+  const char* data = "xx@@DOTF@@@DOTFW=PRUEBA@@yy";
+  bool okAll = sc.begin(tag);
+  for (const char* p = data; *p; p++) sc.feed((const uint8_t*)p, 1);   // de byte en byte, como en trozos
+  okAll = okAll && sc.found();
+  check(okAll, "OTA: marca encontrada aunque llegue troceada y tras un comienzo falso");
+  sc.begin(tag);
+  const char* other = "@@DOTFW=PRUEBO@@ @@DOTFW=PRUEB";
+  sc.feed((const uint8_t*)other, strlen(other));
+  char longTag[40];
+  memset(longTag, 'A', sizeof(longTag) - 1);
+  longTag[sizeof(longTag) - 1] = 0;
+  check(!sc.found() && !sc.begin("") && !sc.begin(longTag), "OTA: otra marca o incompleta -> no; marca vacia o larga -> no");
+
+  // Orden de actualizacion al coprocesador
+  uint8_t cmd[copro::CMD_MAX];
+  const uint8_t pin[6] = {'1', '2', '3', '4', '5', '6'};
+  const size_t n = copro::buildCommand(copro::CMD_OTA, pin, 6, cmd, sizeof(cmd));
+  copro::Command c;
+  check(n == 9 && copro::parseCommand(cmd, n, c) && c.cmd == copro::CMD_OTA && c.len == 6 && c.data[5] == '6',
+        "OTA: orden al coprocesador con el PIN va y vuelve");
+}
+
 }  // namespace
 
 int runSelfTests(void (*print)(const char* line)) {
@@ -1001,6 +1036,7 @@ int runSelfTests(void (*print)(const char* line)) {
   testPower();
   testTemperature();
   testCopro();
+  testOta();
   char line[80];
   snprintf(line, sizeof(line), "[TEST] Resultado: %d OK, %d FALLOS", g_pass, g_fail);
   g_print(line);

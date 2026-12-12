@@ -32,6 +32,8 @@ enum : uint8_t {
   F_MQTT         = 0x08,
   F_STORAGE      = 0x10,
   F_BUZZER_MUTED = 0x20,
+  F_OTA          = 0x40,   // en modo actualización por BLE (anuncia "DotCopro-OTA")
+  F_OTA_LINK     = 0x80,   // ... con el navegador conectado
 };
 
 // Pulsadores: bits de "down"
@@ -72,6 +74,7 @@ enum Cmd : uint8_t {
   CMD_BEEP   = 0x02,   // [patrón Beep]
   CMD_TONE   = 0x03,   // [Hz lo, Hz hi, ms lo, ms hi]
   CMD_SET    = 0x04,   // [clave Set, valor]
+  CMD_OTA    = 0x05,   // [PIN: 6 cifras ASCII] entra en modo actualización por BLE; sin datos: sale (reinicia)
   // 0x10-0x1F almacenamiento (historial, ajustes, trazas) · 0x20-0x2F telemetría (Home Assistant): por definir
 };
 

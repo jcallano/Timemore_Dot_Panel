@@ -34,6 +34,8 @@
 #include "src/core/esp_guide.h"
 #include "src/core/temperature.h"
 #include "src/core/power.h"
+#include "src/shared/ble_ota.h"
+#include "esp_attr.h"
 #include <Preferences.h>
 #include "esp_heap_caps.h"
 #include "esp_random.h"
@@ -42,6 +44,8 @@
 #include "esp_cache.h"
 
 #define FW_VERSION "0.1.0"
+// Marca de este firmware: la actualización por BLE solo acepta imágenes que la lleven (no la del coprocesador)
+extern "C" const char FW_TAG[] = "@@DOTFW=PANEL@@";
 
 LV_FONT_DECLARE(font_bebas_320);  // 0-9 . : - espacio; linea 230 px
 LV_FONT_DECLARE(font_bebas_200);  // 0-9 . : - espacio; linea 144 px
@@ -1500,17 +1504,150 @@ static void build_timer() {
   timer_set_refresh();
 }
 
-// --- Actualizacion (OTA): pendiente, ver SPEC
+// --- Actualizacion por BLE (OTA), del panel y del coprocesador. Ver docs/BLE_OTA.md.
+// PANEL: se guarda un PIN en la RAM que sobrevive al reinicio y se reinicia; el arranque ve la marca y entra en
+// modo actualizacion sin la Dot ni el coprocesador (la pila BLE queda libre para el servidor OTA).
+// COPROCESADOR: se le manda el PIN por I2C (CMD_OTA) y anuncia su propio servicio con su radio.
+static const uint32_t OTA_MAGIC = 0x0DA70A7Au;
+static RTC_NOINIT_ATTR uint32_t s_otaMagic;
+static RTC_NOINIT_ATTR char s_otaPin[8];
+static bool g_otaBoot = false;            // este arranque es el modo actualizacion
+static volatile bool g_otaCancel = false;
+static lv_obj_t *scr_ota, *scr_ota_copro;
+static lv_obj_t *lbl_ota_pin, *lbl_ota_state, *bar_ota;
+static lv_obj_t *lbl_otac_pin, *lbl_otac_state, *lbl_upd_info;
+static lv_timer_t *otac_timer = NULL;
+static uint8_t otac_session = 0;
+static uint32_t otac_t0 = 0;
+static char otac_pin[8];
+
+static void new_pin(char *out) { snprintf(out, 7, "%06lu", (unsigned long)(esp_random() % 1000000UL)); }
+
+static void upd_panel_cb(lv_event_t *) {
+  new_pin(s_otaPin);
+  s_otaMagic = OTA_MAGIC;
+  cfg_save();
+  lv_label_set_text(lbl_upd_info, "REINICIANDO EN MODO ACTUALIZACI\xC3\x93N...");
+  lv_refr_now(NULL);
+  Serial.println("[OTA] Reinicio en modo actualizacion del panel");
+  delay(300);
+  ESP.restart();
+}
+
+static void otac_refresh(lv_timer_t *) {
+  CoproInfo i;
+  copro_info(&i);
+  const char *t;
+  if (!i.present) t = "#FFA000 SIN RESPUESTA DEL COPROCESADOR#";
+  else if (i.flags & copro::F_OTA_LINK) t = "#00E5FF NAVEGADOR CONECTADO: RECIBIENDO#";
+  else if (i.flags & copro::F_OTA) t = "ESPERANDO AL NAVEGADOR";
+  else if (i.session != otac_session) t = "#00C853 EL COPROCESADOR HA REINICIADO#";
+  else if (millis() - otac_t0 > 3000) t = "#FF1744 NO ENTRA EN MODO ACTUALIZACI\xC3\x93N#";
+  else t = "PREPARANDO...";
+  static const char *shown = NULL;
+  if (t != shown) { shown = t; lv_label_set_text(lbl_otac_state, t); }
+}
+
+static void upd_copro_cb(lv_event_t *) {
+  CoproInfo i;
+  copro_info(&i);
+  if (!i.present) { lv_label_set_text(lbl_upd_info, "#FF1744 SIN COPROCESADOR#"); return; }
+  new_pin(otac_pin);
+  otac_session = i.session;
+  otac_t0 = millis();
+  copro_ota(otac_pin);
+  lv_label_set_text(lbl_otac_pin, otac_pin);
+  lv_label_set_text(lbl_otac_state, "PREPARANDO...");
+  if (!otac_timer) otac_timer = lv_timer_create(otac_refresh, 300, NULL);
+  go(scr_ota_copro);
+}
+
+static void otac_back_cb(lv_event_t *) {
+  copro_ota(NULL);                         // sale del modo actualizacion (reinicia si no lo ha hecho ya)
+  if (otac_timer) { lv_timer_del(otac_timer); otac_timer = NULL; }
+  go(scr_update);
+}
+
+static void ota_cancel_cb(lv_event_t *) { g_otaCancel = true; }
+
+// Instrucciones, PIN y estado: comun a las dos pantallas de actualizacion
+static void ota_body(lv_obj_t *s, const char *dev, lv_obj_t **pin, lv_obj_t **state) {
+  char b[96];
+  snprintf(b, sizeof(b), "EN CHROME, ABRE LA P\xC3\x81GINA, ELIGE\n\xC2\xAB%s\xC2\xBB Y ESCRIBE ESTE PIN:", dev);
+  lv_obj_t *l = mk_label(s, &font_bebas_56, C_WHITE, b);
+  lv_obj_set_pos(l, 30, 125);
+  *pin = mk_label(s, &font_bebas_200, C_YELLOW, "000000");
+  lv_obj_set_width(*pin, SCR_W);
+  lv_obj_set_style_text_align(*pin, LV_TEXT_ALIGN_CENTER, 0);
+  lv_obj_set_pos(*pin, 0, 262);
+  *state = mk_label(s, &font_bebas_56, C_WHITE, "");
+  lv_label_set_recolor(*state, true);
+  lv_obj_set_pos(*state, 30, 425);
+}
+
 static void build_update() {
   scr_update = mk_screen();
   mk_header(scr_update, "ACTUALIZAR", back_settings_cb);
   lv_obj_t *l = mk_label(scr_update, &font_bebas_56, C_WHITE,
-    "PANEL  V" FW_VERSION "\n\n"
-    "ACTUALIZACI\xC3\x93N POR BLE: EN DESARROLLO.\n"
-    "SE HAR\xC3\x81 DESDE UNA P\xC3\x81GINA WEB\n"
-    "(CHROME, WEB BLUETOOTH), PARA EL PANEL\n"
-    "Y PARA EL COPROCESADOR.");
-  lv_obj_set_pos(l, 30, 140);
+    "PANEL V" FW_VERSION ". POR BLUETOOTH, DESDE CHROME\n"
+    "(PC O ANDROID) CON LA P\xC3\x81GINA DE ACTUALIZACI\xC3\x93N.");
+  lv_obj_set_pos(l, 30, 125);
+  mk_btn(scr_update, 30, 290, 470, 135, &font_bebas_96, "PANEL", upd_panel_cb, 0);
+  mk_btn(scr_update, 524, 290, 470, 135, &font_bebas_96, "COPROCESADOR", upd_copro_cb, 1);
+  lbl_upd_info = mk_label(scr_update, &font_bebas_56, C_WHITE, "");
+  lv_label_set_recolor(lbl_upd_info, true);
+  lv_obj_set_pos(lbl_upd_info, 30, 460);
+
+  scr_ota_copro = mk_screen();
+  mk_header(scr_ota_copro, "COPROCESADOR", otac_back_cb);
+  ota_body(scr_ota_copro, "DotCopro-OTA", &lbl_otac_pin, &lbl_otac_state);
+}
+
+// Pantalla del modo actualizacion del panel (solo en ese arranque)
+static void build_ota_panel() {
+  scr_ota = mk_screen();
+  lv_obj_t *t = mk_label(scr_ota, &font_bebas_96, C_WHITE, "ACTUALIZAR PANEL");
+  lv_obj_set_pos(t, 30, 8);
+  mk_btn(scr_ota, 764, 10, 240, 100, &font_bebas_56, "CANCELAR", ota_cancel_cb, 0);
+  ota_body(scr_ota, "DotPanel-OTA", &lbl_ota_pin, &lbl_ota_state);
+  lv_label_set_text(lbl_ota_pin, g_otaBoot ? s_otaPin : "000000");   // fuera del modo, s_otaPin es basura
+  bar_ota = lv_bar_create(scr_ota);
+  lv_obj_set_size(bar_ota, SCR_W - 60, 36);
+  lv_obj_set_pos(bar_ota, 30, 515);
+  lv_bar_set_range(bar_ota, 0, 100);
+  lv_obj_set_style_bg_color(bar_ota, lv_color_hex(C_GRID), LV_PART_MAIN);
+  lv_obj_set_style_bg_color(bar_ota, lv_color_hex(C_GREEN), LV_PART_INDICATOR);
+}
+
+static void panel_ota_status(BleOtaState st, uint32_t done, uint32_t total) {
+  static int lastPct = -2;
+  const int pct = (st == BLE_OTA_RECEIVING && total) ? (int)((uint64_t)done * 100 / total) : -1;
+  if (st == BLE_OTA_RECEIVING && pct == lastPct) return;   // la pantalla cambia solo con cada 1 %
+  lastPct = pct;
+  if (!lvgl_port_lock(200)) return;
+  char b[48];
+  if (pct >= 0) snprintf(b, sizeof(b), "#00E5FF RECIBIENDO %d %%#", pct);
+  else if (st == BLE_OTA_DONE) snprintf(b, sizeof(b), "#00C853 %s#", ble_ota_state_text(st));
+  else if (st >= BLE_OTA_WRONG_PIN) snprintf(b, sizeof(b), "#FF1744 %s#", ble_ota_state_text(st));
+  else snprintf(b, sizeof(b), "%s", ble_ota_state_text(st));
+  lv_label_set_text(lbl_ota_state, b);
+  lv_bar_set_value(bar_ota, pct >= 0 ? pct : (st == BLE_OTA_DONE ? 100 : 0), LV_ANIM_OFF);
+  lvgl_port_unlock();
+}
+
+// Bucle del modo actualizacion del panel: no vuelve (reinicia al terminar, al cancelar o a los 5 min)
+static void panel_ota_loop() {
+  BleOtaConfig c;
+  c.name = "DotPanel-OTA";
+  c.pin = s_otaPin;
+  c.tag = FW_TAG;
+  c.idleMs = 300000UL;
+  c.cancel = [] { return (bool)g_otaCancel; };
+  c.status = panel_ota_status;
+  ble_ota_run(c);
+  Serial.println("[OTA] Fin del modo actualizacion: reiniciando");
+  delay(200);
+  ESP.restart();
 }
 
 // ================================================================ comprobacion de recortes (comando 'C')
@@ -1700,6 +1837,15 @@ static void check_all() {
   chk_screen(scr_timer, "TIMER");
   chk_screen(scr_sound, "SONIDO");
   chk_screen(scr_update, "ACTUALIZAR");
+  if (!scr_ota) build_ota_panel();
+  lv_label_set_text(lbl_ota_pin, "888888");
+  lv_label_set_text(lbl_ota_state, "#FF1744 ERROR: NO SE HA INSTALADO#");
+  chk_screen(scr_ota, "ACTUALIZAR PANEL");
+  lv_label_set_text(lbl_otac_pin, "888888");
+  lv_label_set_text(lbl_otac_state, "#FF1744 NO ENTRA EN MODO ACTUALIZACIÓN#");
+  lv_label_set_text(lbl_upd_info, "REINICIANDO EN MODO ACTUALIZACIÓN...");
+  chk_screen(scr_ota_copro, "COPROCESADOR");
+  lv_label_set_text(lbl_upd_info, "");
   // Restaurar
   cfg = saved;
   cache_f[0] = cache_T[0] = cache_tgt[0] = cache_dot[0] = cache_app[0] = 0;
@@ -1740,6 +1886,15 @@ void setup() {
   wavesahre_rgb_lcd_bl_on();
   set_brightness(cfg.bright);
   ESP_ERROR_CHECK(lvgl_port_init(g_panel, tp_handle));
+
+  if (s_otaMagic == OTA_MAGIC) {     // reinicio pedido desde AJUSTES > ACTUALIZAR > PANEL
+    s_otaMagic = 0;
+    s_otaPin[6] = 0;
+    g_otaBoot = true;
+    if (lvgl_port_lock(-1)) { build_ota_panel(); lv_scr_load(scr_ota); lvgl_port_unlock(); }
+    Serial.println("[OTA] Arranque en modo actualizacion (sin la Dot ni el coprocesador)");
+    return;                          // loop() atiende la subida
+  }
 
   if (lvgl_port_lock(-1)) {
     build_main();
@@ -1784,6 +1939,7 @@ static void fb_dump(int x, int y, int w, int h) {
 }
 
 void loop() {
+  if (g_otaBoot) panel_ota_loop();   // no vuelve
   while (Serial.available()) {
     char c = Serial.read();
     if (c == 'd') fb_dump(0, 280, SCR_W, 320);

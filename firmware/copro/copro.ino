@@ -35,6 +35,7 @@
 #include "src/core/copro_protocol.h"
 #include "src/core/temperature.h"
 #include "src/core/selftest.h"
+#include "src/shared/ble_ota.h"
 
 #define FW_VERSION "0.1.0"
 
@@ -63,6 +64,11 @@ static uint8_t g_block[copro::STATUS_LEN];   // el bloque ya empaquetado, listo 
 static volatile bool g_trace = false;
 static volatile uint32_t g_reads = 0, g_cmds = 0, g_badCmds = 0;
 static volatile uint32_t g_lastReadMs = 0;   // la última lectura del panel
+
+// Marca de este firmware: la actualización por BLE solo acepta imágenes que la lleven (no el firmware del panel)
+extern "C" const char FW_TAG[] = "@@DOTFW=COPRO@@";
+static volatile bool g_otaReq = false, g_otaExit = false;   // orden CMD_OTA del panel (o 'U' por consola)
+static char g_otaPin[7] = "000000";
 
 // Empaqueta el estado. Se llama con cada cambio; la petición del I2C solo copia el bloque.
 static void publish() {
@@ -427,6 +433,16 @@ static void apply_command(const copro::Command &c) {
         prefs.putBool("led", g_ledOn);
       }
       break;
+    case copro::CMD_OTA:
+      if (c.len == 0) { g_otaExit = true; break; }
+      if (c.len < 6) { g_badCmds++; return; }
+      for (int i = 0; i < 6; i++) {
+        if (c.data[i] < '0' || c.data[i] > '9') { g_badCmds++; return; }
+        g_otaPin[i] = (char)c.data[i];
+      }
+      g_otaExit = false;
+      g_otaReq = true;   // lo atiende loop(): aquí estamos en el callback del I2C
+      break;
     default: g_badCmds++; return;
   }
   g_cmds++;
@@ -528,11 +544,45 @@ void setup() {
     Serial.println("[COP] el esclavo I2C no arranca");
 
   Serial.printf("[COP] sesion %02X, zumbador %s. 's' estado, 'b' prueba del zumbador, 'p' pasivo/activo, "
-                "'m' silencio, 'V<n>' volumen, 'l' LED, 'C' calibrar sonda, 'T' autotest, 'v' traza I2C\n", g_st.session, g_buzzerActive ? "activo" : "pasivo");
+                "'m' silencio, 'V<n>' volumen, 'l' LED, 'C' calibrar sonda, 'U' actualizar por BLE, 'T' autotest, 'v' traza I2C\n", g_st.session, g_buzzerActive ? "activo" : "pasivo");
   beep(copro::BEEP_CLICK);
 }
 
+// ---------------------------------------------------------------- actualización por BLE
+// La pide el panel (CMD_OTA con el PIN que muestra en su pantalla) o la consola ('U'). El resto de tareas
+// sigue (encoders, sonda, I2C): el panel ve F_OTA y F_OTA_LINK en el bloque de estado. Al salir, reinicia.
+static void ota_status(BleOtaState st, uint32_t done, uint32_t total) {
+  set_flag(copro::F_OTA_LINK, st == BLE_OTA_CONNECTED || st == BLE_OTA_RECEIVING || st == BLE_OTA_VERIFYING);
+  if (st == BLE_OTA_RECEIVING && total) {
+    static int shown = -1;
+    const int pct = (int)((uint64_t)done * 100 / total);
+    if (pct / 10 != shown / 10) { shown = pct; Serial.printf("[OTA] %d %%\n", pct); }
+    rgbLedWrite(PIN_LED, (pct & 1) ? 30 : 6, 0, (pct & 1) ? 30 : 6);   // magenta parpadeando
+  } else {
+    Serial.printf("[OTA] %s\n", ble_ota_state_text(st));
+  }
+}
+
+static void run_ota() {
+  g_otaReq = false;
+  set_flag(copro::F_OTA, true);
+  publish();
+  rgbLedWrite(PIN_LED, 30, 0, 30);   // magenta: modo actualización
+  BleOtaConfig cfg;
+  cfg.name = "DotCopro-OTA";
+  cfg.pin = g_otaPin;
+  cfg.tag = FW_TAG;
+  cfg.idleMs = 300000UL;             // 5 min sin actividad
+  cfg.cancel = [] { return (bool)g_otaExit; };
+  cfg.status = ota_status;
+  ble_ota_run(cfg);
+  Serial.println("[OTA] Fin del modo actualización: reiniciando");
+  delay(200);
+  ESP.restart();
+}
+
 void loop() {
+  if (g_otaReq) run_ota();
   // Muestra los cambios de los encoders y de la sonda (como copro_test_01), para probar sin el panel
   static copro::Knob last[2];
   static uint32_t t_tmp = 0;
@@ -582,6 +632,11 @@ void loop() {
       prefs.putUChar("vol", g_volume);
       Serial.printf("[COP] volumen %u %%\n", g_volume);
       beep(copro::BEEP_STEP);
+    }
+    else if (c == 'U') {                     // actualización por BLE sin el panel: PIN aleatorio
+      snprintf(g_otaPin, sizeof(g_otaPin), "%06lu", (unsigned long)(esp_random() % 1000000UL));
+      g_otaExit = false;
+      g_otaReq = true;
     }
     else if (c == 'C') cal_command(Serial.readStringUntil('\n'));
     else if (c == 'T') runSelfTests([](const char *line) { Serial.println(line); });

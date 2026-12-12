@@ -58,3 +58,19 @@ Versión del núcleo: $version
 "@ | Set-Content -Encoding utf8 (Join-Path $dst 'CORE_VERSION')
 }
 if (-not $Check) { Write-Output 'Copiado. Versión anotada en el CORE_VERSION de cada copia.' }
+
+# Código común de los dos firmwares del panel que usa Arduino (no cabe en el núcleo): firmware/shared
+# -> firmware/<sketch>/src/shared. Se edita en firmware/shared y se copia con este mismo script.
+$shared = Join-Path $repo 'firmware\shared'
+if (Test-Path $shared) {
+  foreach ($sk in @('firmware\dot_panel', 'firmware\copro')) {
+    $dst = Join-Path $repo "$sk\src\shared"
+    $sf = Get-ChildItem $shared -File | Where-Object { $_.Extension -in '.h', '.cpp' }
+    $chg = @($sf | Where-Object { -not (Test-Path (Join-Path $dst $_.Name)) -or
+      (Get-FileHash $_.FullName).Hash -ne (Get-FileHash (Join-Path $dst $_.Name)).Hash } | ForEach-Object { $_.Name })
+    Write-Output "$($sk.Replace('\', '/'))/src/shared: $(if ($chg.Count) { 'cambia ' + ($chg -join ', ') } else { 'al día' })"
+    if ($Check) { continue }
+    New-Item -ItemType Directory -Force $dst | Out-Null
+    foreach ($f in $sf) { Copy-Item $f.FullName (Join-Path $dst $f.Name) -Force }
+  }
+}

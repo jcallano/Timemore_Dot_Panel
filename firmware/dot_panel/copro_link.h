@@ -11,6 +11,7 @@
 struct CoproInfo {
   bool present;            // responde con tramas válidas
   uint8_t flags;           // copro::F_*
+  uint8_t session;         // cambia en cada arranque del coprocesador
   uint8_t probeFault;
   uint16_t rtdRaw;
   uint32_t reads, badCrc, nacks;
@@ -29,5 +30,6 @@ void copro_beep(uint8_t beep);                         // copro::BEEP_*
 void copro_tone(uint16_t hz, uint16_t ms);
 void copro_set(uint8_t key, uint8_t value);            // copro::SET_*
 void copro_set_volume(uint8_t pct);                    // 0-100 %; se vuelve a mandar en cada conexión
+void copro_ota(const char *pin);                       // PIN de 6 cifras: modo actualización por BLE; nullptr: salir
 void copro_info(CoproInfo *out);
 void copro_set_trace(bool on);                         // una línea por cada suceso y cada cambio de enlace

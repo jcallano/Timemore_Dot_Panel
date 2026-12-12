@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Timemore Dot Panel · Actualizar por Bluetooth</title>
+<meta name="description" content="Actualiza por Bluetooth el firmware del panel de 7&quot; y de su coprocesador.">
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; background: #111; color: #eee; font: 16px/1.5 system-ui, sans-serif; }
+  main { max-width: 520px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 1.35rem; margin: 0 0 4px; }
+  .sub { color: #9a9a9a; margin: 0 0 20px; }
+  .card { background: #1c1c1c; border: 1px solid #2e2e2e; border-radius: 12px; padding: 18px; margin-bottom: 16px; }
+  ol { padding-left: 20px; margin: 0; }
+  li { margin-bottom: 6px; }
+  label { display: block; font-weight: 600; margin: 14px 0 6px; }
+  input[type=file], input[type=text] { width: 100%; box-sizing: border-box; padding: 10px;
+    border-radius: 8px; border: 1px solid #3a3a3a; background: #111; color: #eee; font-size: 1rem; }
+  #pin { font-size: 1.6rem; letter-spacing: .35em; text-align: center; font-variant-numeric: tabular-nums; }
+  button { width: 100%; margin-top: 18px; padding: 14px; font-size: 1.05rem; font-weight: 700; border: 0;
+    border-radius: 10px; background: #00b894; color: #000; cursor: pointer; }
+  button:disabled { background: #3a3a3a; color: #888; cursor: default; }
+  progress { width: 100%; height: 18px; margin-top: 16px; accent-color: #00b894; }
+  .status { margin-top: 10px; min-height: 1.5em; }
+  .ok { color: #55efc4; } .err { color: #ff7675; } .warn { color: #fdcb6e; }
+  small { color: #9a9a9a; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Actualizar por Bluetooth</h1>
+  <p class="sub">Timemore Dot Panel: pantalla de 7" y coprocesador</p>
+
+  <div id="nobt" class="card warn" hidden>
+    Este navegador no tiene Web Bluetooth. Usa <b>Chrome o Edge</b> en un ordenador o <b>Chrome en Android</b>.
+  </div>
+
+  <div class="card">
+    <ol>
+      <li>En el panel: <b>AJUSTES → ACTUALIZAR</b> y elige <b>PANEL</b> o <b>COPROCESADOR</b>. La pantalla muestra un <b>PIN</b>.</li>
+      <li>Escribe el PIN, elige el archivo y pulsa <b>Actualizar</b>. En la lista de Chrome elige
+        <b>DotPanel-OTA</b> (panel) o <b>DotCopro-OTA</b> (coprocesador).</li>
+    </ol>
+    <label for="pin">PIN de la pantalla</label>
+    <input id="pin" type="text" inputmode="numeric" maxlength="6" autocomplete="off" placeholder="000000">
+    <label for="file">Firmware (.bin de la aplicación: dot_panel.ino.bin o copro.ino.bin, no el «merged»)</label>
+    <input id="file" type="file" accept=".bin">
+    <small id="fileinfo"></small>
+    <button id="go" disabled>Actualizar</button>
+    <progress id="bar" max="100" value="0" hidden></progress>
+    <div id="status" class="status"></div>
+  </div>
+
+  <p><small>Cada aparato solo acepta su propio firmware: el del coprocesador no se graba en el panel ni al revés.
+    Protocolo: servicio <code>c0de0001-7d2e-4b5a-9c1e-0a7e5d0f0a01</code>, versión 1 (el del Timemore Dot OLED).
+    Detalle en <code>docs/BLE_OTA.md</code>.</small></p>
+</main>
+
+<script>
+"use strict";
+const SVC  = "c0de0001-7d2e-4b5a-9c1e-0a7e5d0f0a01";
+const CTRL = "c0de0002-7d2e-4b5a-9c1e-0a7e5d0f0a01";
+const DATA = "c0de0003-7d2e-4b5a-9c1e-0a7e5d0f0a01";
+const MAX_APP = 3145728;   // partición de aplicación del panel (3 MB; la del coprocesador es mayor)
+const WINDOW  = 8192;      // bytes sin confirmar como máximo (el aparato tiene un búfer de 16 KB)
+
+const $ = (id) => document.getElementById(id);
+const fileEl = $("file"), pinEl = $("pin"), goEl = $("go"), barEl = $("bar"), statusEl = $("status");
+let image = null;
+
+function setStatus(el, msg, cls) { el.textContent = msg; el.className = "status " + (cls || ""); }
+if (!navigator.bluetooth) { $("nobt").hidden = false; }
+
+function pinOk() { return /^\d{6}$/.test(pinEl.value); }
+function updateButtons() { goEl.disabled = !(navigator.bluetooth && image && pinOk()); }
+
+fileEl.addEventListener("change", async () => {
+  image = null;
+  $("fileinfo").textContent = "";
+  const f = fileEl.files[0];
+  if (f) {
+    const buf = new Uint8Array(await f.arrayBuffer());
+    const isApp = buf.length > 0x24 && buf[0] === 0xE9 &&
+                  buf[0x20] === 0x32 && buf[0x21] === 0x54 && buf[0x22] === 0xCD && buf[0x23] === 0xAB;
+    if (!isApp) setStatus(statusEl, "Ese archivo no es el firmware de la aplicación. Usa el .ino.bin (no el merged ni el bootloader).", "err");
+    else if (buf.length > MAX_APP) setStatus(statusEl, "El archivo es demasiado grande.", "err");
+    else {
+      image = buf;
+      const txt = new TextDecoder("latin1").decode(buf);
+      const who = txt.includes("@@DOTFW=PANEL@@") ? "panel" : txt.includes("@@DOTFW=COPRO@@") ? "coprocesador" : null;
+      $("fileinfo").textContent = `${f.name} · ${(buf.length / 1024).toFixed(0)} KB` + (who ? ` · firmware del ${who}` : "");
+      if (who) setStatus(statusEl, "");
+      else setStatus(statusEl, "Este firmware no es del panel ni del coprocesador: el aparato lo rechazará.", "warn");
+    }
+  }
+  updateButtons();
+});
+pinEl.addEventListener("input", () => { pinEl.value = pinEl.value.replace(/\D/g, "").slice(0, 6); updateButtons(); });
+
+function makeLink() {
+  const st = { acked: 0, error: null, waiters: [], last: {} };
+  st.wake = () => { const w = st.waiters; st.waiters = []; w.forEach((r) => r()); };
+  st.wait = (pred, ms, what) => new Promise((resolve, reject) => {
+    const t0 = Date.now();
+    const check = () => {
+      if (st.error) return reject(st.error);
+      if (pred()) return resolve();
+      if (Date.now() - t0 > ms) return reject(new Error(`El aparato no contesta (${what}).`));
+      st.waiters.push(check);
+      setTimeout(() => st.wake(), 250);
+    };
+    check();
+  });
+  st.onNotify = (ev) => {
+    const v = new Uint8Array(ev.target.value.buffer);
+    const u32 = (i) => (v[i] | (v[i + 1] << 8) | (v[i + 2] << 16) | (v[i + 3] << 24)) >>> 0;
+    if (v[0] === 0x82) st.acked = u32(1);
+    else if (v[0] === 0x81) st.last.start = { status: v[1], mtu: v[2] | (v[3] << 8), ver: v[4] };
+    else if (v[0] === 0x83) st.last.end = { status: v[1] };
+    else if (v[0] === 0xEE) {
+      const msgs = { 1: "se perdieron datos por el camino", 2: "falló la escritura en la flash", 3: "el aparato no da abasto",
+                     4: "no es un firmware válido para este aparato", 5: "la transferencia se paró", 6: "llegaron más datos de los esperados" };
+      st.error = new Error(`El aparato canceló la subida: ${msgs[v[1]] || "error " + v[1]}.`);
+    }
+    st.wake();
+  };
+  return st;
+}
+
+goEl.addEventListener("click", async () => {
+  goEl.disabled = true; fileEl.disabled = true; pinEl.disabled = true;
+  barEl.hidden = false; barEl.value = 0;
+  let device = null;
+  try {
+    const st = makeLink();
+    setStatus(statusEl, "Elige «DotPanel-OTA» o «DotCopro-OTA» en la lista…");
+    device = await navigator.bluetooth.requestDevice({ filters: [{ services: [SVC] }] });
+    setStatus(statusEl, "Conectando…");
+    device.addEventListener("gattserverdisconnected", () => {
+      if (!st.done) { st.error = st.error || new Error("Se perdió la conexión con el aparato."); st.wake(); }
+    });
+    const server = await device.gatt.connect();
+    const svc = await server.getPrimaryService(SVC);
+    const ctrl = await svc.getCharacteristic(CTRL);
+    const data = await svc.getCharacteristic(DATA);
+    ctrl.addEventListener("characteristicvaluechanged", st.onNotify);
+    await ctrl.startNotifications();
+
+    const size = image.length;
+    const start = new Uint8Array(11);
+    start[0] = 0x01;
+    new DataView(start.buffer).setUint32(1, size, true);
+    start.set(Array.from(pinEl.value).map((c) => c.charCodeAt(0)), 5);
+    await ctrl.writeValueWithResponse(start);
+    await st.wait(() => st.last.start, 10000, "inicio");
+    const s = st.last.start;
+    if (s.status === 1) throw new Error("PIN incorrecto. Mira el que muestra la pantalla.");
+    if (s.status !== 0) throw new Error("El aparato no acepta este archivo (no cabe o no es válido).");
+
+    const chunk = Math.max(16, Math.min(s.mtu - 3 - 4, 508));
+    setStatus(statusEl, `Enviando… (paquetes de ${chunk} bytes)`);
+    const t0 = Date.now();
+    let off = 0;
+    while (off < size) {
+      if (off - st.acked >= WINDOW) await st.wait(() => off - st.acked < WINDOW, 20000, "confirmación");
+      if (st.error) throw st.error;
+      const n = Math.min(chunk, size - off);
+      const pkt = new Uint8Array(4 + n);
+      new DataView(pkt.buffer).setUint32(0, off, true);
+      pkt.set(image.subarray(off, off + n), 4);
+      for (let tries = 0; ; tries++) {
+        try { await data.writeValueWithoutResponse(pkt); break; }
+        catch (e) { if (tries >= 20 || !device.gatt.connected) throw e; await new Promise((r) => setTimeout(r, 30)); }
+      }
+      off += n;
+      barEl.value = Math.round((st.acked / size) * 100);
+    }
+    await st.wait(() => st.acked >= size, 30000, "último bloque");
+    barEl.value = 100;
+
+    setStatus(statusEl, "Comprobando…");
+    await ctrl.writeValueWithResponse(new Uint8Array([0x03]));
+    await st.wait(() => st.last.end, 30000, "comprobación");
+    if (st.last.end.status !== 0) throw new Error("El aparato rechazó el firmware al comprobarlo. No se ha instalado nada.");
+    st.done = true;
+    setStatus(statusEl, `¡Actualizado en ${((Date.now() - t0) / 1000).toFixed(0)} s! El aparato se reinicia con el firmware nuevo.`, "ok");
+  } catch (e) {
+    if (e && e.name === "NotFoundError") setStatus(statusEl, "No se eligió ningún aparato.", "warn");
+    else setStatus(statusEl, (e && e.message) || String(e), "err");
+    try {
+      if (device && device.gatt.connected) {
+        const svc = await device.gatt.getPrimaryService(SVC);
+        await (await svc.getCharacteristic(CTRL)).writeValueWithResponse(new Uint8Array([0x04]));
+      }
+    } catch (_) { /* el aparato ya no está */ }
+  } finally {
+    try { if (device && device.gatt.connected) device.gatt.disconnect(); } catch (_) {}
+    fileEl.disabled = false; pinEl.disabled = false; updateButtons();
+  }
+});
+</script>
+</body>
+</html>

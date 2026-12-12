@@ -112,6 +112,7 @@ void link_task(void*) {
     portENTER_CRITICAL(&g_mux);
     g_info.present = true;
     g_info.flags = s.flags;
+    g_info.session = s.session;
     g_info.probeFault = s.probeFault;
     g_info.rtdRaw = s.rtdRaw;
     g_info.reads++;
@@ -190,6 +191,11 @@ void copro_set_volume(uint8_t pct) {
   if (pct > 100) pct = 100;
   g_volume = pct;
   copro_set(copro::SET_VOLUME, pct);
+}
+void copro_ota(const char* pin) {
+  static const uint8_t none = 0;
+  if (pin == nullptr) { send(copro::CMD_OTA, &none, 0); return; }
+  send(copro::CMD_OTA, (const uint8_t*)pin, 6);
 }
 void copro_info(CoproInfo* out) {
   portENTER_CRITICAL(&g_mux);
