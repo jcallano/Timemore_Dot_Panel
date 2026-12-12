@@ -94,7 +94,10 @@ def front(variant):
         body = body.cut(hole)
     # Patas en los bordes, fuera del cristal
     body = body.fuse(leg(0.0, ph)).fuse(leg(pw - LEG_T, ph))
-    return body.removeSplitter(), (pw, ph), (gx + gw / 2.0, gy + gh / 2.0)
+    # Mirando la cara vista (desde -Z, con Y hacia arriba), +X queda a la IZQUIERDA. Todo lo anterior se
+    # dibuja como se ve desde delante (encoders a la derecha = X grande): se refleja en X para que lo sea.
+    body = body.mirror(App.Vector(pw / 2.0, 0, 0), App.Vector(1, 0, 0))
+    return body.removeSplitter(), (pw, ph), (pw - (gx + gw / 2.0), gy + gh / 2.0), [(pw - ex, ey) for (ex, ey) in encs]
 
 
 # ---------------------------------------------------------------- salida
@@ -109,7 +112,7 @@ if os.path.exists(_step):
 
 doc = App.newDocument("maqueta_frente")
 for v in ("derecha", "debajo"):
-    shape, (w, h), gc = front(v)
+    shape, (w, h), gc, _encs = front(v)
     obj = doc.addObject("Part::Feature", "frente_" + v)
     obj.Shape = shape
     out = os.path.join(HERE, "maqueta_frente_%s.stl" % v)
