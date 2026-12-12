@@ -102,4 +102,6 @@ Ya montado detrás de la pantalla no se ve: se apaga con `l` en su consola o con
 | Coprocesador | `m` | Silencio |
 | Coprocesador | `V<n>` | Volumen de 0 a 100 (p. ej. `V40`) |
 | Coprocesador | `l` | Enciende o apaga el LED de diagnóstico |
+| Coprocesador | `C0` / `C<temp>` | Calibración de la sonda: punto de hielo / punto caliente a esa temperatura (p. ej. `C99.3`) |
+| Coprocesador | `Cs` / `Cx` | Muestra / borra la calibración |
 | Coprocesador | `T` | Autotest del núcleo |

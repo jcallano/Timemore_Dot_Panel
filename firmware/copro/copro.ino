@@ -18,6 +18,7 @@
  *   MAX31865: SCK 12, SDI(MOSI) 11, SDO(MISO) 13, CS 10, VIN GPIO 14, GND GPIO 1     Zumbador: 2     I2C al panel: SDA 8, SCL 9
  *
  * Consola (USB nativo, 115200): 's' estado, 'b' prueba del zumbador, 'p' pasivo/activo, 'm' silencio, 'V<n>' volumen (0-100), 'l' LED,
+ * 'C0' / 'C<temp>' / 'Cs' / 'Cx' calibración de la sonda (hielo, ebullición, ver, borrar),
  * 'T' autotest del núcleo, 'v' traza de lo que pasa por el I2C.
  *
  * Placa: esp32:esp32:esp32s3:USBMode=hwcdc,CDCOnBoot=cdc,FlashSize=8M,PSRAM=opi,PartitionScheme=default_8MB
@@ -263,6 +264,101 @@ float copro_pt100(uint16_t raw) {
 
 static volatile float g_tempC = NAN;
 
+// ---------------------------------------------------------------- calibración de la sonda (2 puntos)
+// T = gain * T_sin_corregir + offset. Punto bajo (hielo, 0 °C) y punto alto (ebullición, ~100 °C según la altitud).
+// Con un solo punto se corrige solo el desfase. Se guarda en la NVS y se aplica antes de mandar la temperatura.
+struct CalPoint { bool set; float meas, ref; };
+static CalPoint g_cal[2];                    // [0] bajo (< 50 °C), [1] alto
+static volatile float g_calGain = 1.0f, g_calOffset = 0.0f;
+static constexpr int CAL_N = 30;             // ~3 s de lecturas para promediar
+static float g_win[CAL_N];
+static int g_winN = 0, g_winI = 0;
+
+static void cal_compute() {
+  float gain = 1.0f, off = 0.0f;
+  if (g_cal[0].set && g_cal[1].set) {
+    gain = (g_cal[1].ref - g_cal[0].ref) / (g_cal[1].meas - g_cal[0].meas);
+    off = g_cal[0].ref - gain * g_cal[0].meas;
+  } else if (g_cal[0].set) off = g_cal[0].ref - g_cal[0].meas;
+  else if (g_cal[1].set) off = g_cal[1].ref - g_cal[1].meas;
+  g_calGain = gain;
+  g_calOffset = off;
+}
+
+static void cal_load() {
+  for (int i = 0; i < 2; i++) {
+    char k[4] = {'c', (char)('0' + i), 'm', 0};
+    g_cal[i].set = prefs.isKey(k);
+    g_cal[i].meas = prefs.getFloat(k, 0);
+    k[2] = 'r';
+    g_cal[i].ref = prefs.getFloat(k, 0);
+  }
+  cal_compute();
+}
+
+static void cal_print() {
+  for (int i = 0; i < 2; i++)
+    if (g_cal[i].set) Serial.printf("[CAL] punto %s: medida %.2f C -> real %.2f C\n", i ? "alto" : "bajo", g_cal[i].meas, g_cal[i].ref);
+    else Serial.printf("[CAL] punto %s: sin tomar\n", i ? "alto" : "bajo");
+  Serial.printf("[CAL] T = %.5f * T_sin_corregir %+.3f C\n", g_calGain, g_calOffset);
+}
+
+// Media y margen (max - min) de la ventana; false si aún no hay lecturas suficientes
+static bool cal_window(float *mean, float *span) {
+  float w[CAL_N];
+  int n;
+  portENTER_CRITICAL(&g_mux);
+  n = g_winN;
+  memcpy(w, g_win, sizeof(w));
+  portEXIT_CRITICAL(&g_mux);
+  if (n < CAL_N) return false;
+  float s = 0, lo = w[0], hi = w[0];
+  for (int i = 0; i < n; i++) { s += w[i]; lo = fminf(lo, w[i]); hi = fmaxf(hi, w[i]); }
+  *mean = s / n;
+  *span = hi - lo;
+  return true;
+}
+
+static void cal_command(const String &arg) {
+  String a = arg;
+  a.trim();
+  if (a == "s" || a == "") { cal_print(); return; }
+  if (a == "x") {
+    prefs.remove("c0m"); prefs.remove("c0r"); prefs.remove("c1m"); prefs.remove("c1r");
+    g_cal[0].set = g_cal[1].set = false;
+    cal_compute();
+    Serial.println("[CAL] calibracion borrada");
+    return;
+  }
+  const float ref = a.toFloat();
+  if (ref < -5.0f || ref > 110.0f || (ref == 0.0f && a[0] != '0')) { Serial.println("[CAL] uso: C0 (hielo), C<temp> (p. ej. C99.3), Cs, Cx"); return; }
+  float mean, span;
+  if (!cal_window(&mean, &span)) { Serial.println("[CAL] no hay lecturas de la sonda"); return; }
+  if (span > 0.15f) {
+    Serial.printf("[CAL] la lectura no esta estable (varia %.2f C en 3 s): espera y repite\n", span);
+    return;
+  }
+  const int slot = ref < 50.0f ? 0 : 1;
+  CalPoint p = {true, mean, ref};
+  // Comprobación: la corrección resultante tiene que ser pequeña (una sonda y un Rref razonables)
+  CalPoint save = g_cal[slot];
+  g_cal[slot] = p;
+  cal_compute();
+  if (g_calGain < 0.97f || g_calGain > 1.03f || fabsf(g_calOffset) > 3.0f) {
+    Serial.printf("[CAL] rechazado: daria T = %.4f * T %+.2f C. Comprueba la temperatura de referencia\n", g_calGain, g_calOffset);
+    g_cal[slot] = save;
+    cal_compute();
+    return;
+  }
+  char k[4] = {'c', (char)('0' + slot), 'm', 0};
+  prefs.putFloat(k, p.meas);
+  k[2] = 'r';
+  prefs.putFloat(k, p.ref);
+  Serial.printf("[CAL] punto %s guardado: medida %.2f C (margen %.2f) -> real %.2f C\n", slot ? "alto" : "bajo", mean, span, ref);
+  cal_print();
+  beep(copro::BEEP_STEP);
+}
+
 // readRTD() bloquea ~75 ms (conversión de una vez): en su tarea, para no frenar ni el I2C ni los pulsadores
 static void temp_task(void *) {
   for (;;) {
@@ -271,7 +367,8 @@ static void temp_task(void *) {
     if (f) rtd.clearFault();
     // Sin módulo, MISO queda fijo: 0 o 32767 sin fallo -> el MAX31865 no responde
     const bool seen = f || (raw != 0 && raw < 32767);
-    const float c = copro_pt100(raw);
+    const float cRaw = copro_pt100(raw);
+    const float c = g_calGain * cRaw + g_calOffset;
     portENTER_CRITICAL(&g_mux);
     g_st.rtdRaw = raw;
     g_st.probeFault = f;
@@ -279,6 +376,8 @@ static void temp_task(void *) {
     if (seen && !f) g_st.flags |= copro::F_PROBE_OK; else g_st.flags &= ~copro::F_PROBE_OK;
     g_st.tempCx100 = (seen && !f) ? (int16_t)lroundf(c * 100.0f) : 0;
     g_st.tempSeq++;
+    if (seen && !f) { g_win[g_winI] = cRaw; g_winI = (g_winI + 1) % CAL_N; if (g_winN < CAL_N) g_winN++; }
+    else g_winN = 0;
     portEXIT_CRITICAL(&g_mux);
     g_tempC = (seen && !f) ? c : NAN;
     publish();
@@ -358,8 +457,8 @@ static void print_status() {
                   (s.down & (1u << i)) ? "PULSADO" : "");
   if (!(s.flags & copro::F_PROBE_SEEN)) Serial.printf("[COP] MAX31865: no responde (raw %u)\n", s.rtdRaw);
   else if (s.probeFault) Serial.printf("[COP] MAX31865: fallo 0x%02X (raw %u)\n", s.probeFault, s.rtdRaw);
-  else Serial.printf("[COP] PT100 %.2f C (raw %u, %.2f ohm)\n", s.tempCx100 / 100.0f, s.rtdRaw,
-                     s.rtdRaw * RTD_REF / 32768.0f);
+  else Serial.printf("[COP] PT100 %.2f C (sin corregir %.2f C; raw %u, %.2f ohm)\n", s.tempCx100 / 100.0f,
+                     copro_pt100(s.rtdRaw), s.rtdRaw, s.rtdRaw * RTD_REF / 32768.0f);
   Serial.printf("[COP] zumbador %s%s, volumen %u %%\n", g_buzzerActive ? "ACTIVO" : "pasivo",
                 g_muted ? ", silenciado" : "", g_volume);
   Serial.printf("[COP] LED de diagnostico %s\n", g_ledOn ? "encendido" : "apagado");
@@ -379,6 +478,7 @@ void setup() {
   Serial.println("\n[COP] Timemore Dot Panel coprocesador v" FW_VERSION);
 
   prefs.begin("copro", false);
+  cal_load();
   g_buzzerActive = prefs.getBool("bz_act", false);
   g_muted = prefs.getBool("mute", false);
   g_ledOn = prefs.getBool("led", true);
@@ -425,7 +525,7 @@ void setup() {
     Serial.println("[COP] el esclavo I2C no arranca");
 
   Serial.printf("[COP] sesion %02X, zumbador %s. 's' estado, 'b' prueba del zumbador, 'p' pasivo/activo, "
-                "'m' silencio, 'V<n>' volumen, 'l' LED, 'T' autotest, 'v' traza I2C\n", g_st.session, g_buzzerActive ? "activo" : "pasivo");
+                "'m' silencio, 'V<n>' volumen, 'l' LED, 'C' calibrar sonda, 'T' autotest, 'v' traza I2C\n", g_st.session, g_buzzerActive ? "activo" : "pasivo");
   beep(copro::BEEP_CLICK);
 }
 
@@ -480,6 +580,7 @@ void loop() {
       Serial.printf("[COP] volumen %u %%\n", g_volume);
       beep(copro::BEEP_STEP);
     }
+    else if (c == 'C') cal_command(Serial.readStringUntil('\n'));
     else if (c == 'T') runSelfTests([](const char *line) { Serial.println(line); });
     else if (c == 'v') { g_trace = !g_trace; Serial.printf("[COP] traza %s\n", g_trace ? "ACTIVADA" : "desactivada"); }
   }
