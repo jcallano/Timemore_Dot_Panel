@@ -31,6 +31,7 @@ C_UPS = (0.12, 0.45, 0.28)
 C_DK = (0.08, 0.20, 0.12)
 C_MAX = (0.45, 0.22, 0.62)
 C_NAU = (0.78, 0.16, 0.16)
+C_RAILS = (0.20, 0.45, 0.70)
 C_METAL = (0.75, 0.75, 0.78)
 C_BLACK = (0.12, 0.12, 0.13)
 
@@ -90,6 +91,7 @@ def main():
     mods = ns["small_modules"]()
     add("MAX31865", mods["MAX31865"], C_MAX)
     add("NAU7802", mods["NAU7802"], C_NAU)
+    add("Rieles", mods["Rieles"], C_RAILS)
     for i, g in enumerate(mods["GX16"]):
         add("GX16_%d" % (i + 1), g, C_METAL, True)
     add("Interruptor", mods["Interruptor"], C_BLACK, True)

@@ -193,8 +193,8 @@ Si el módulo lleva transistor (PNP tipo S8550), alimentarlo a **3V3**: a 5 V no
 
 ### 2.5. Diseño exterior
 
-- **Caja v1 (2026-12-12), en [`hardware/caja/`](hardware/caja/README.md):** cuña de **205 × 110 × 169 mm** con el frente inclinado **20°**, **encoders debajo** de la pantalla y todas las aristas redondeadas (R6). Dos piezas: el **cuerpo** (frente, laterales, techo y trasera) y la **base** con la electrónica, unidas con 4 tornillos M3 desde abajo; y 4 **pisadores** que sujetan el cristal de la 7B por el borde.
-- **En la base:** UPS JL-1P con su 18650, DevKitC (USB-C a la trasera), MAX31865 y NAU7802.
+- **Caja v1 (2026-12-12), en [`hardware/caja/`](hardware/caja/README.md):** cuña de **205 × 125 × 169 mm** con el frente inclinado **20°**, **encoders debajo** de la pantalla y todas las aristas redondeadas (R6). Dos piezas: el **cuerpo** (frente, laterales, techo y trasera) y la **base** con la electrónica, unidas con 4 tornillos M3 desde abajo; y 4 **pisadores** que sujetan el cristal de la 7B por el borde.
+- **En la base:** UPS JL-1P con su 18650, DevKitC (USB-C a la trasera), MAX31865, NAU7802 y una placa perforada de 4 × 6 cm con los rieles de 3,3 V, 5 V y GND.
 - **En la trasera:** USB-C de carga (UPS), interruptor ON/OFF, GX16 de la PT100 y GX16 de la célula de carga, rejilla del zumbador, USB-C de programación de la 7B (alargador de panel) y USB-C de la DevKitC. Etiquetas grabadas.
 - Los USB-C de la 7B quedan a ~4 cm del borde del cristal, por dentro: por eso la 7B se programa con un **alargador USB-C macho-hembra de panel**. Con la actualización por BLE (fase 8b) el USB solo hace falta para recuperar una placa.
 - Medidas anteriores (maqueta): frente de ~256 × 128 mm con los encoders a la derecha o ~210 × 174 mm debajo; el usuario eligió debajo.

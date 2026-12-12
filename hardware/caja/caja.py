@@ -6,7 +6,7 @@
 #     pared trasera (conectores). Abierto por abajo. Se imprime boca abajo, con el techo en la cama.
 #   - BASE: bandeja con el redondeo inferior, labio de centrado (laterales y trasera), columnas de los
 #     tornillos de cierre y los soportes de la electrónica: UPS JL-1P con su 18650, DevKitC, MAX31865,
-#     NAU7802. Se imprime plana.
+#     NAU7802 y la placa perforada de rieles (3,3 V, 5 V, GND). Se imprime plana.
 #   - PISADOR (x4): sujeta el borde del cristal de la 7B contra el frente (con espuma de 1 mm).
 #
 # Uso:
@@ -29,7 +29,7 @@ import Mesh
 # ---------------------------------------------------------------- parámetros generales
 TILT = 20.0          # inclinación del frente respecto a la vertical [grados]
 L = 180.0            # largo del frente a lo largo de la pendiente (alto total = L cos TILT = 169 mm)
-D = 110.0            # fondo en la base
+D = 125.0            # fondo en la base (110 + 15 para la placa de rieles y cablear holgado)
 W = 205.0            # ancho exterior
 T = 2.6              # pared
 R = 6.0              # redondeo de las aristas exteriores
@@ -85,9 +85,16 @@ DK_LIFT = 36.0                       # cara inferior del PCB sobre el suelo: dup
 DK_PORT_ZC = 1.6 + 1.6               # centro de los USB-C sobre la cara inferior del PCB
 
 # Módulos pequeños: cajeado con paredes bajas (pegar con cinta de doble cara o tornillo M2.5 rosca chapa)
-MAX_POCKET = (-60.0, 76.0, 28.5, 25.5)   # x0, y0, ancho, fondo — MAX31865 (MEDIR)
-NAU_POCKET = (-28.0, 74.0, 30.0, 28.0)   # NAU7802: caben la SparkFun Qwiic (25,4 x 25,4) y la Adafruit (MEDIR)
+MAX_POCKET = (-60.0, D - 34.0, 28.5, 25.5)   # x0, y0, ancho, fondo — MAX31865 (MEDIR)
+NAU_POCKET = (-28.0, D - 36.0, 30.0, 28.0)   # NAU7802: caben la SparkFun Qwiic (25,4 x 25,4) y la Adafruit (MEDIR)
 POCKET_WALL, POCKET_H = 1.2, 2.0
+
+# Placa perforada de 4 x 6 cm con los rieles de 3,3 V, 5 V y GND: plana, sobre 4 postes, con hueco debajo para
+# las soldaduras y espacio alrededor para cablear. Agujeros de esquina a 2 mm de los bordes (MEDIR).
+RAILS = (-5.0, 58.0, 60.0, 40.0)        # centro x, centro y, largo (X), ancho (Y)
+RAILS_LIFT = 8.0                         # cara inferior del PCB sobre el suelo
+RAILS_HOLE_IN = 2.0                      # centro de los agujeros desde el borde
+RAILS_POST_D, RAILS_PILOT_D, RAILS_PILOT_L = 5.0, 1.8, 6.0   # tornillo M2 rosca chapa
 
 # ---------------------------------------------------------------- pared trasera (x, z de cada elemento)
 USBC_CUT = (13.0, 7.5, 2.5)          # hueco para la clavija USB-C con su funda (ancho, alto, radio)
@@ -380,7 +387,19 @@ def make_base():
         o = o.cut(box(x0, y0p, T, w, d, POCKET_H + 1))
         o = o.cut(box(x0 + w * 0.3, y0p - 2, T, w * 0.4, d + 4, POCKET_H + 1))   # paso de cables
         base = base.fuse(o)
+
+    # placa de rieles: 4 postes con agujero piloto para M2 rosca chapa
+    for (px, py) in rails_holes():
+        base = base.fuse(cyl(RAILS_POST_D / 2.0, RAILS_LIFT + 0.5, App.Vector(px, py, T - 0.5)))
+        base = base.cut(cyl(RAILS_PILOT_D / 2.0, RAILS_PILOT_L + 0.1,
+                            App.Vector(px, py, T + RAILS_LIFT - RAILS_PILOT_L)))
     return base.removeSplitter()
+
+
+def rails_holes():
+    cx, cy, lx, ly = RAILS
+    dx, dy = lx / 2.0 - RAILS_HOLE_IN, ly / 2.0 - RAILS_HOLE_IN
+    return [(cx + sx * dx, cy + sy * dy) for sx in (-1, 1) for sy in (-1, 1)]
 
 
 def ups_center_y():
@@ -482,6 +501,11 @@ def small_modules():
     for name, (x0, y0, w, d) in (("MAX31865", MAX_POCKET), ("NAU7802", NAU_POCKET)):
         out[name] = box(x0 + 0.3, y0 + 0.3, T, w - 0.6, d - 0.6, 1.6).fuse(
             box(x0 + 3, y0 + 3, T + 1.6, w - 6, d - 6, 2.5))
+    cx, cy, lx, ly = RAILS
+    zb = T + RAILS_LIFT
+    out["Rieles"] = box(cx - lx / 2, cy - ly / 2, zb, lx, ly, 1.6).fuse([
+        box(cx - lx / 2 + 5, cy - ly / 2 + 5, zb - 2.5, lx - 10, ly - 10, 2.5),    # soldaduras debajo
+        box(cx - lx / 2 + 5, cy - ly / 2 + 5, zb + 1.6, lx - 10, ly - 10, 11.0)])  # tiras de pines y dupont
     gx = []
     for (x, z) in (GX16_PT100, GX16_CELDA):
         inside = cyl(8.0, 22.0, App.Vector(x, D - T, z), App.Vector(0, -1, 0))
@@ -546,7 +570,7 @@ def check(bezel, body, base, clamps):
             if ps.BoundBox.intersect(cs.BoundBox):
                 report("%s x %s" % (pn, cn), ps.common(cs).Volume)
     if "7B" in parts:
-        for cn in ("UPS", "DevKitC", "MAX31865", "NAU7802"):
+        for cn in (("UPS", "DevKitC", "MAX31865", "NAU7802", "Rieles")):
             report("7B x %s" % cn, parts["7B"].common(parts[cn]).Volume)
     report("cuerpo x base", body.common(base).Volume)
     report("frente x cuerpo", bezel.common(body).Volume)
