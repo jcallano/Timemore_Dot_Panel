@@ -63,7 +63,7 @@ Panel de control físico, independiente y de código abierto para la báscula **
 
 | # | Componente | Uso | Estado / coste aprox. |
 | :---: | :--- | :--- | :--- |
-| 1 | **Waveshare ESP32-S3-Touch-LCD-7B**, versión **con táctil** (variante de tienda "Touch-LCD-7B-U"): ESP32-S3-WROOM-1 **N16R8**, IPS **1024×600**, 235 cd/m², ángulo de 170°, táctil capacitivo GT911, expansor de E/S con **brillo regulable** y **lectura de la tensión de la batería**, cargador CS8501, **salida de 5 V** por PH2.0. Incluye cables PH2.0 y tornillería. | Interfaz, BLE con la Dot y carga de la batería | ✅ **Pedido** (tienda oficial de Waveshare, OMR 15.93 + 6.81 de envío) |
+| 1 | **Waveshare ESP32-S3-Touch-LCD-7B**, versión **con táctil** (variante de tienda "Touch-LCD-7B-U"): ESP32-S3-WROOM-1 **N16R8**, IPS **1024×600**, 235 cd/m², ángulo de 170°, táctil capacitivo GT911, expansor de E/S con **brillo regulable** y **lectura de la tensión de la batería**, cargador CS8501, **salida de 5 V** (conector POWER). Incluye sus cables (HY2.0 a dupont macho) y tornillería. | Interfaz, BLE con la Dot y carga de la batería | ✅ **Pedido** (tienda oficial de Waveshare, OMR 15.93 + 6.81 de envío) |
 | 2 | **Espressif ESP32-S3-DevKitC-1** (ESP32-S3-WROOM-1 **N8R8**, revisión v1.1) | Coprocesador: encoders, PT100, zumbador, WiFi/MQTT, almacenamiento | Disponible (la que había quedado libre) |
 | 3 | **2× encoder KY-040 / EC11** con pulsador, y perillas | "Ajustes" y "Acción" | En la caja |
 | 4 | **Módulo zumbador del kit Arduino** (serigrafía "5V"; **pasivo**, comprobado el 2026-12-07: da cada tono que se le pide) | Avisos sonoros | En la caja |
