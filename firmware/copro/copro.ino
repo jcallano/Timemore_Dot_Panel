@@ -1,7 +1,7 @@
 /*
  * Timemore Dot Panel — coprocesador (ESP32-S3-DevKitC-1 N8R8 v1.1)
  *
- * Esclavo I2C del panel de 7" en 0x42 (SDA 8, SCL 9). Lleva lo que la placa de la pantalla no puede:
+ * Esclavo I2C del panel de 7" en 0x42 (en la DevKitC: SDA 41, SCL 40). Lleva lo que la placa de la pantalla no puede:
  *  - 2 encoders KY-040 contados por hardware (PCNT, ESP32Encoder) y sus pulsadores por interrupción:
  *    pulsado, clic, doble clic y pulsación larga;
  *  - la PT100 a 3 hilos con el MAX31865 (SPI, Rref 430 ohm), ~10 lecturas/s en su propia tarea;
@@ -15,7 +15,7 @@
  *
  * Conexiones (SPEC.md 2.3), todo a 3V3 y GND:
  *   Encoder "Ajustes": CLK 4, DT 5, SW 6     Encoder "Acción": CLK 15, DT 16, SW 7     "+" de los encoders: GPIO 17 (Ajustes) y 18 (Acción)
- *   MAX31865: SCK 12, SDI(MOSI) 11, SDO(MISO) 13, CS 10, VIN GPIO 14, GND GPIO 1     Zumbador: 2     I2C al panel: SDA 8, SCL 9
+ *   MAX31865: SCK 12, SDI(MOSI) 11, SDO(MISO) 13, CS 10, VIN GPIO 14, GND GPIO 1     Zumbador: 2     I2C al panel: SDA 41, SCL 40, GND GPIO 42
  *
  * Consola (USB nativo, 115200): 's' estado, 'b' prueba del zumbador, 'p' pasivo/activo, 'm' silencio, 'V<n>' volumen (0-100), 'l' LED,
  * 'C0' / 'C<temp>' / 'Cs' / 'Cx' calibración de la sonda (hielo, ebullición, ver, borrar),
@@ -50,7 +50,8 @@ static const int ENC_A_VCC = 17, ENC_B_VCC = 18;
 static const int MAX_VCC = 14, MAX_GND = 1;
 static const int PIN_SCK = 12, PIN_MOSI = 11, PIN_MISO = 13, PIN_CS = 10;
 static const int PIN_BUZZER = 2;
-static const int PIN_SDA = 8, PIN_SCL = 9;
+// I2C con el panel en 41/40, juntos en la tira derecha; el 42 hace de GND del cable (solo vuelve la corriente de los pull-ups)
+static const int PIN_SDA = 41, PIN_SCL = 40, I2C_GND = 42;
 
 static const float RTD_REF = 430.0f;   // resistencia de referencia del módulo MAX31865
 
@@ -468,6 +469,8 @@ void setup() {
   // Lo primero, para que los encoders tengan sus pull-ups antes de contar nada
   pinMode(ENC_A_VCC, OUTPUT); digitalWrite(ENC_A_VCC, HIGH);
   pinMode(ENC_B_VCC, OUTPUT); digitalWrite(ENC_B_VCC, HIGH);
+  pinMode(I2C_GND, OUTPUT); digitalWrite(I2C_GND, LOW);
+  gpio_set_drive_capability((gpio_num_t)I2C_GND, GPIO_DRIVE_CAP_3);
   pinMode(MAX_GND, OUTPUT); digitalWrite(MAX_GND, LOW);
   gpio_set_drive_capability((gpio_num_t)MAX_GND, GPIO_DRIVE_CAP_3);
   pinMode(MAX_VCC, OUTPUT); digitalWrite(MAX_VCC, HIGH);

@@ -141,7 +141,7 @@ Si el módulo lleva transistor (PNP tipo S8550), alimentarlo a **3V3**: a 5 V no
 
 | DevKitC | Posición | → Placa 7B |
 | :--- | :--- | :--- |
-| **GPIO 8** (SDA) / **GPIO 9** (SCL) / GND | J1-12 / J1-15 / J1-22 | Conector I2C (HY2.0): SDA / SCL / GND. Esclavo en **0x42** |
+| **GPIO 41** (SDA) / **GPIO 40** (SCL) / **GPIO 42** (GND, salida baja) | J3, juntos | Conector I2C (HY2.0): SDA / SCL / GND. Esclavo en **0x42** |
 | **5V** | J1-21 | Conector POWER (HY2.0) de **5 V** de la 7B |
 | GPIO libre ("datos listos", opcional; el 14 alimenta ahora el MAX31865) | — | Conector GPIO de la 7B: GP6 |
 

@@ -1,6 +1,6 @@
 # Protocolo I2C entre el panel y el coprocesador (v1)
 
-El panel de 7" es el **maestro** y el coprocesador (ESP32-S3-DevKitC-1) el **esclavo en `0x42`**, a 400 kHz. Comparten el bus del táctil (GT911 en `0x5D`) y del expansor de E/S (`0x24`).
+El panel de 7" es el **maestro** y el coprocesador (ESP32-S3-DevKitC-1) el **esclavo en `0x42`**, a 400 kHz. Comparten el bus del táctil (GT911 en `0x5D`) y del expansor de E/S (`0x24`). En el panel el bus va por sus GPIO 8 y 9 (conector I2C). En la DevKitC entra por los **GPIO 41 (SDA) y 40 (SCL)**, con el **42 como GND** del cable (salida a nivel bajo; por él solo vuelve la corriente de los pull-ups). El 3V3 del conector no se conecta.
 
 El código es el mismo en las dos placas: `copro_protocol.h/.cpp` del núcleo común (Timemore_Dot_Core), copiado con `tools/sync_core.ps1` en `firmware/dot_panel/src/core` y `firmware/copro/src/core`. El autotest del núcleo (orden `T` en las dos placas) lo prueba.
 
