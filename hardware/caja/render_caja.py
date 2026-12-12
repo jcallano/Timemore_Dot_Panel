@@ -89,8 +89,9 @@ def main():
         add("UPS", ns["ups_shape"](), C_UPS)
     add("DevKitC", ns["devkit_shape"](), C_DK)
     mods = ns["small_modules"]()
-    add("MAX31865", mods["MAX31865"], C_MAX)
-    add("NAU7802", mods["NAU7802"], C_NAU)
+    for m in ("MAX31865", "NAU7802"):
+        for n, s, col in ns["module_parts"](m):
+            add(m + "_" + n, s, col)
     add("Rieles", mods["Rieles"], C_RAILS)
     for i, g in enumerate(mods["GX16"]):
         add("GX16_%d" % (i + 1), g, C_METAL, True)

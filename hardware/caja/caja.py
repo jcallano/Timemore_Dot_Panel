@@ -85,13 +85,22 @@ DK_LIFT = 36.0                       # cara inferior del PCB sobre el suelo: dup
 DK_PORT_ZC = 1.6 + 1.6               # centro de los USB-C sobre la cara inferior del PCB
 
 # Módulos pequeños: cajeado con paredes bajas (pegar con cinta de doble cara o tornillo M2.5 rosca chapa)
-MAX_POCKET = (-60.0, D - 34.0, 28.5, 25.5)   # x0, y0, ancho, fondo — MAX31865 (MEDIR)
-NAU_POCKET = (-28.0, D - 36.0, 30.0, 28.0)   # NAU7802: caben la SparkFun Qwiic (25,4 x 25,4) y la Adafruit (MEDIR)
-POCKET_WALL, POCKET_H = 1.2, 2.0
+# MAX31865 y NAU7802 de Adafruit (medidas de su .brd y de su STEP), sobre postes con M2.5 rosca chapa en sus
+# agujeros de Ø2,5. Las borneras miran a la trasera (hacia sus GX16) con sitio para doblar los cables.
+# MOD_AT es la esquina de la placa con x e y mínimas; la placa va sin girar (bornera hacia +Y).
+MOD_LIFT = 10.0                          # cara inferior de las placas sobre el suelo
+MOD_POST_D, MOD_PILOT_D, MOD_PILOT_L = 5.0, 2.1, 6.0
+MAX_SIZE = (25.4, 27.94)
+MAX_HOLES = [(2.54, 25.4), (22.86, 25.4)]          # solo dos, del lado de las borneras
+MAX_RESTS = [(1.4, 1.4), (24.0, 1.4)]              # topes sin tornillo del lado de los pines
+MAX_AT = (-58.0, 82.0)
+NAU_SIZE = (25.4, 22.86)
+NAU_HOLES = [(2.54, 2.54), (2.54, 20.32), (22.86, 2.54), (22.86, 20.32)]
+NAU_AT = (-20.7, 87.0)                   # 12 mm libres a cada lado para los STEMMA QT
 
 # Placa perforada de 4 x 6 cm con los rieles de 3,3 V, 5 V y GND: plana, sobre 4 postes, con hueco debajo para
 # las soldaduras y espacio alrededor para cablear. Agujeros de esquina a 2 mm de los bordes (MEDIR).
-RAILS = (-5.0, 58.0, 60.0, 40.0)        # centro x, centro y, largo (X), ancho (Y)
+RAILS = (-5.0, 55.0, 60.0, 40.0)        # centro x, centro y, largo (X), ancho (Y)
 RAILS_LIFT = 8.0                         # cara inferior del PCB sobre el suelo
 RAILS_HOLE_IN = 2.0                      # centro de los agujeros desde el borde
 RAILS_POST_D, RAILS_PILOT_D, RAILS_PILOT_L = 5.0, 1.8, 6.0   # tornillo M2 rosca chapa
@@ -396,12 +405,11 @@ def make_base():
     base = base.fuse(fork)
     base = base.cut(box(DK_X - 6.0, y0 + DK_LEN - 16.0, T + DK_LIFT - 6.0, 12.0, 4.0, 3.0))  # brida
 
-    # cajeados del MAX31865 y del NAU7802
-    for (x0, y0p, w, d) in (MAX_POCKET, NAU_POCKET):
-        o = box(x0 - POCKET_WALL, y0p - POCKET_WALL, T - 0.5, w + 2 * POCKET_WALL, d + 2 * POCKET_WALL, POCKET_H + 0.5)
-        o = o.cut(box(x0, y0p, T, w, d, POCKET_H + 1))
-        o = o.cut(box(x0 + w * 0.3, y0p - 2, T, w * 0.4, d + 4, POCKET_H + 1))   # paso de cables
-        base = base.fuse(o)
+    # MAX31865 y NAU7802: postes con agujero piloto (M2.5 rosca chapa) y los topes del MAX31865
+    for (px, py, screw) in module_posts():
+        base = base.fuse(cyl(MOD_POST_D / 2.0 if screw else 1.3, MOD_LIFT + 0.5, App.Vector(px, py, T - 0.5)))
+        if screw:
+            base = base.cut(cyl(MOD_PILOT_D / 2.0, MOD_PILOT_L + 0.1, App.Vector(px, py, T + MOD_LIFT - MOD_PILOT_L)))
 
     # placa de rieles: 4 postes con agujero piloto para M2 rosca chapa
     for (px, py) in rails_holes():
@@ -470,6 +478,83 @@ def buzzer_holes():
     bx, bz = BUZZER[0], BUZZER[1]
     hz = bz + BUZ_TO_TOP - BUZ_HOLE_IN
     return [(bx - BUZ_HOLE_PITCH / 2.0, hz), (bx + BUZ_HOLE_PITCH / 2.0, hz)]
+
+
+def module_posts():
+    """(x, y, con_tornillo) de los postes del MAX31865 y del NAU7802 en el mundo."""
+    out = [(MAX_AT[0] + hx, MAX_AT[1] + hy, True) for (hx, hy) in MAX_HOLES]
+    out += [(MAX_AT[0] + hx, MAX_AT[1] + hy, False) for (hx, hy) in MAX_RESTS]
+    out += [(NAU_AT[0] + hx, NAU_AT[1] + hy, True) for (hx, hy) in NAU_HOLES]
+    return out
+
+
+def max31865_local():
+    """MAX31865 de Adafruit (3328) desde su .brd: placa 25,4 x 27,94 con la cara inferior en z = 0."""
+    w, l, t = MAX_SIZE[0], MAX_SIZE[1], 1.6
+    f = rrect(w, l, 2.54)
+    f.translate(App.Vector(w / 2.0, l / 2.0, 0))
+    pcb = f.extrude(App.Vector(0, 0, t))
+    for (hx, hy) in MAX_HOLES:
+        pcb = pcb.cut(cyl(1.25, t + 2, App.Vector(hx, hy, -1)))
+    blocks, metal = [], []
+    for cx in (9.271, 16.256):                      # borneras de 2 vías, paso 3,5, la entrada hacia +Y
+        b = box(cx - 3.5, 24.257 - 3.6, t, 7.0, 7.0, 8.5)
+        for px in (cx - 1.75, cx + 1.75):
+            b = b.cut(box(px - 1.3, 24.257 + 1.0, t + 1.0, 2.6, 3.0, 3.6))          # boca del cable
+            b = b.cut(cyl(1.2, 3.0, App.Vector(px, 24.257 - 0.6, t + 6.0)))        # tornillo
+            metal.append(cyl(1.1, 0.6, App.Vector(px, 24.257 - 0.6, t + 6.8)))
+            metal.append(box(px - 0.5, 24.257 - 0.5, -3.0, 1.0, 1.0, 3.0))          # patas
+        blocks.append(b)
+    chip = box(12.192 - 2.0, 11.811 - 2.0, t, 4.0, 4.0, 0.9)
+    smd = [box(x - 1.0, y - 0.65, t, 2.0, 1.3, 0.6) for (x, y) in
+           ((4.572, 17.0), (4.572, 14.5), (17.272, 16.5), (17.526, 11.5), (12.7, 16.8), (4.572, 6.6))]
+    smd.append(box(4.572 - 1.5, 9.0, t, 3.0, 1.7, 1.1))                             # regulador SOT23-5
+    header = box(12.7 - 10.16, 2.667 - 1.27, t, 20.32, 2.54, 2.5)                   # tira de 8 pines hacia arriba
+    for i in range(8):
+        x = 12.7 - 8.89 + i * 2.54
+        metal.append(box(x - 0.32, 2.667 - 0.32, -3.0, 0.64, 0.64, t + 3.0 + 2.5 + 6.0))
+    return [("Placa", pcb.removeSplitter(), (0.10, 0.25, 0.65)),
+            ("Borneras", Part.makeCompound(blocks), (0.15, 0.45, 0.85)),
+            ("Componentes", Part.makeCompound([chip] + smd), (0.10, 0.10, 0.10)),
+            ("Tira_pines", header, (0.08, 0.08, 0.08)),
+            ("Metal", Part.makeCompound(metal), (0.80, 0.68, 0.35))]
+
+
+def nau7802_local():
+    """NAU7802 de Adafruit (4538 Rev C) desde su STEP (ref/adafruit/); sin él, una aproximación."""
+    p = os.path.join(REF, "adafruit", "NAU7802_RevC.step")
+    if not os.path.exists(p):
+        w, l = NAU_SIZE
+        return [("NAU7802", box(0, 0, 0, w, l, 1.6).fuse(box(4.86, 16.46, 1.6, 15.7, 6.2, 8.5)), (0.12, 0.12, 0.12))]
+    s = Part.read(p)
+    groups = {"Placa": [], "Bornera": [], "Metal": [], "STEMMA_QT": [], "Componentes": []}
+    pcb = max(s.Solids, key=lambda so: so.BoundBox.XLength * so.BoundBox.YLength)
+    for so in s.Solids:
+        b = so.BoundBox
+        if so.isSame(pcb):
+            groups["Placa"].append(so)
+        elif b.ZMax > 9.5 and so.Volume > 100:
+            groups["Bornera"].append(so)
+        elif b.YMin > 16.0:
+            groups["Metal"].append(so)
+        elif 30 < so.Volume < 60:
+            groups["STEMMA_QT"].append(so)
+        else:
+            groups["Componentes"].append(so)
+    colors = {"Placa": (0.10, 0.10, 0.11), "Bornera": (0.30, 0.72, 0.35), "Metal": (0.80, 0.80, 0.82),
+              "STEMMA_QT": (0.45, 0.45, 0.47), "Componentes": (0.85, 0.75, 0.45)}
+    return [(k, Part.makeCompound(v), colors[k]) for k, v in groups.items() if v]
+
+
+def module_parts(which):
+    """[(nombre, sólido, color)] del MAX31865 o del NAU7802 en su sitio."""
+    at, parts = (MAX_AT, max31865_local()) if which == "MAX31865" else (NAU_AT, nau7802_local())
+    out = []
+    for n, s, c in parts:
+        s = s.copy()
+        s.translate(App.Vector(at[0], at[1], T + MOD_LIFT))
+        out.append((n, s, c))
+    return out
 
 
 def rails_holes():
@@ -574,9 +659,13 @@ def devkit_shape():
 def small_modules():
     """MAX31865 y NAU7802 como cajas (PCB + componentes), y los GX16, interruptor y zumbador por dentro."""
     out = {}
-    for name, (x0, y0, w, d) in (("MAX31865", MAX_POCKET), ("NAU7802", NAU_POCKET)):
-        out[name] = box(x0 + 0.3, y0 + 0.3, T, w - 0.6, d - 0.6, 1.6).fuse(
-            box(x0 + 3, y0 + 3, T + 1.6, w - 6, d - 6, 2.5))
+    for name in ("MAX31865", "NAU7802"):
+        out[name] = Part.makeCompound([s for (_, s, _) in module_parts(name)])
+    # sitio para los cables: delante de las borneras y a los lados del NAU7802 (los STEMMA QT)
+    out["Cables_MAX31865"] = box(MAX_AT[0] + 4.0, MAX_AT[1] + MAX_SIZE[1], T + MOD_LIFT + 1.6, 18.0, 8.0, 8.0)
+    out["Cables_NAU7802"] = box(NAU_AT[0] + 5.0, NAU_AT[1] + NAU_SIZE[1], T + MOD_LIFT + 1.6, 15.0, 8.0, 8.0).fuse(
+        [box(NAU_AT[0] - 10.0, NAU_AT[1] + 8.4, T + MOD_LIFT + 1.6, 10.0, 6.0, 3.0),
+         box(NAU_AT[0] + NAU_SIZE[0], NAU_AT[1] + 8.4, T + MOD_LIFT + 1.6, 10.0, 6.0, 3.0)])
     cx, cy, lx, ly = RAILS
     zb = T + RAILS_LIFT
     out["Rieles"] = box(cx - lx / 2, cy - ly / 2, zb, lx, ly, 1.6).fuse([

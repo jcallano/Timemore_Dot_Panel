@@ -16,7 +16,7 @@
 | `caja_base.stl` | Base con la electrónica |
 | `caja_pisador.stl` | Pisador del cristal (se imprimen 4) |
 | `render_caja.py` | Renders `renders/caja_*.png` |
-| `ref/` | Modelos de los componentes, fuera del repo: STEP de la 7B (Waveshare), EC11 y STL del UPS JL-1P (del repo del OLED) |
+| `ref/` | Modelos de los componentes, fuera del repo: STEP de la 7B (Waveshare), EC11 y STL del UPS JL-1P (del repo del OLED); en `ref/adafruit/`, el STEP del NAU7802 Rev C (repo Adafruit_CAD_Parts) y el `.brd` del MAX31865 (repo Adafruit-MAX31865-PCB), del que salen sus medidas |
 
 Comandos:
 
@@ -42,7 +42,9 @@ La maqueta del frente (`maqueta_frente.py`) queda como referencia.
   - Cajeados para las patas de goma.
   - **UPS JL-1P:** 4 torretas de 23 mm con inserto M2.5. Su USB-C de carga queda en la trasera.
   - **DevKitC:** sobre un nervio central de 36 mm (los dupont van por debajo y tienen sitio para doblarse hacia arriba), con un tope con ranura delante y paso de brida. Sus USB-C quedan en la trasera.
-  - **MAX31865 y NAU7802:** cajeados con paredes bajas, para cinta de doble cara.
+  - **MAX31865 y NAU7802** (los de Adafruit): sobre postes de 10 mm con M2.5 rosca chapa en sus agujeros de Ø2,5, con las borneras hacia la trasera y sitio delante de ellas para doblar los cables.
+    - El MAX31865 solo tiene dos agujeros, del lado de las borneras: por el lado de los pines apoya en dos topes.
+    - Entre los dos quedan 12 mm para el cable STEMMA QT del NAU7802.
   - **Placa de rieles** (perforada de 4 × 6 cm con 3,3 V, 5 V y GND): plana en el centro de la base, sobre 4 postes de 8 mm con agujero piloto para M2 rosca chapa. Debajo caben las soldaduras y alrededor queda sitio para meter los dupont.
 - **Pisadores:** aprietan el borde del cristal de la 7B (1 mm de grueso, fuera del marco del LCD) con una espuma de 1 mm.
 - **Trasera, vista desde detrás, de izquierda a derecha:**
@@ -62,7 +64,7 @@ Las variables están arriba en `caja.py`.
 | Interruptor basculante (hueco) | `SWITCH` | 13,2 × 19,4 mm (KCD1 típico) |
 | Alargador USB-C de panel (hueco y entre tornillos) | `USBX` | 12,6 × 6,8 mm, tornillos a 24 mm |
 | DevKitC (largo, ancho, posición de los USB-C) | `DK_LEN`, `DK_WID`, `DK_USB_CUT` | 69 × 25,4 mm, hueco de 26 × 8 mm |
-| MAX31865 y NAU7802 (placa) | `MAX_POCKET`, `NAU_POCKET` | 28,5 × 25,5 y 30 × 28 mm |
+| MAX31865 y NAU7802 (si no son los de Adafruit) | `MAX_SIZE`, `MAX_HOLES`, `NAU_SIZE`, `NAU_HOLES` | 25,4 × 27,94 con 2 agujeros y 25,4 × 22,86 con 4 |
 | Placa de rieles (tamaño y agujeros) | `RAILS`, `RAILS_HOLE_IN` | 60 × 40 mm, agujeros a 2 mm de los bordes |
 | Rosca de los EC11 | `ENC_HOLE` | Ø7,4 |
 | Módulo del zumbador (agujeros desde el borde del conector) | `BUZ_HOLE_IN` | 3,5 mm (placa, agujeros y alto ya medidos) |
@@ -89,7 +91,7 @@ Las variables están arriba en `caja.py`.
 4. **Base:**
    - el UPS (M2.5 × 6);
    - la DevKitC en su tope y su nervio, con una brida;
-   - el MAX31865 y el NAU7802 con cinta de doble cara;
+   - el MAX31865 (2 × M2.5 × 6 rosca chapa) y el NAU7802 (4 × M2.5 × 6 rosca chapa);
    - la placa de rieles con 4 tornillos M2 × 6 rosca chapa.
 5. **Frente al cuerpo** (el cuerpo boca abajo, sin la base): conecta los cables de la 7B y los encoders, mete el frente desplazado unos 4,5 mm hacia la base, empújalo hacia dentro y deslízalo 4,5 mm hacia el techo, paralelo a la cara, hasta que los ganchos entren en las ranuras.
 6. **Base:** deja coca suficiente en los cables para abrir la caja con la base al lado. Pon la base y atorníllala desde abajo: los dos tornillos delanteros pasan por las pestañas del frente y lo dejan fijo.

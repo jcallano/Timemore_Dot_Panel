@@ -66,8 +66,11 @@ def main():
                 feature(doc, "UPS", ns["ups_shape"](), rns["C_UPS"], g)
             feature(doc, "DevKitC", ns["devkit_shape"](), rns["C_DK"], g)
             mods = ns["small_modules"]()
-            feature(doc, "MAX31865", mods["MAX31865"], rns["C_MAX"], g)
-            feature(doc, "NAU7802", mods["NAU7802"], rns["C_NAU"], g)
+            for m in ("MAX31865", "NAU7802"):
+                gm = doc.addObject("App::DocumentObjectGroup", m)
+                g.addObject(gm)
+                for n, s, col in ns["module_parts"](m):
+                    feature(doc, m + "_" + n, s, col, gm)
             feature(doc, "Placa_rieles", mods["Rieles"], rns["C_RAILS"], g)
             for i, s in enumerate(mods["GX16"]):
                 feature(doc, ("GX16_PT100", "GX16_celda")[i], s, rns["C_METAL"], g)
