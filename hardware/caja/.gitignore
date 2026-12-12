@@ -1,2 +1,4 @@
 ref/
 __pycache__/
+caja_ensamble.FCStd
+*.FCBak

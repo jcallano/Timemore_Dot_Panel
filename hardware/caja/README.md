@@ -20,6 +20,7 @@
 Comandos:
 
 - **Generar los STL:** `"C:\Program Files\FreeCAD 1.1\bin\freecadcmd.exe" caja.py` (unos 5 minutos). Al terminar comprueba los choques con los modelos de los componentes (`peor: 0.4 mm3`).
+- **Documentos de FreeCAD:** `"C:\Program Files\FreeCAD 1.1\bin\freecad.exe" documento_caja.py` guarda `caja.FCStd` (las piezas que se imprimen, con colores) y `caja_ensamble.FCStd` (las piezas con los componentes en su sitio, en grupos; 26 MB por el STEP de la 7B, fuera del repo). Son sólidos fijos: las medidas se cambian en `caja.py`.
 - **Renders:** `"C:\Program Files\FreeCAD 1.1\bin\freecad.exe" render_caja.py`, con la interfaz gráfica.
 
 La maqueta del frente (`maqueta_frente.py`) queda como referencia.
