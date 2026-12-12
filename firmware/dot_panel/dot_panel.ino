@@ -147,6 +147,10 @@ static lv_obj_t *cap_w, *cap_t, *cap_r;
 static lv_obj_t *lbl_flow, *lbl_temp, *lbl_tgt;
 static lv_obj_t *lbl_dot, *lbl_app, *lbl_dbg, *lbl_timer_btn;
 static lv_obj_t *lbl_guide, *lbl_btn0, *lbl_btn2;   // pour-over guiado: lista de pasos; botones TARA y RECETA / ATRÁS
+// La lista de pasos: lbl_guide es el fondo negro que tapa la gráfica, con una etiqueta por línea
+static constexpr int GUIDE_LINES = 4, GUIDE_LINE_LEN = 100;
+static lv_obj_t *guide_ln[GUIDE_LINES];
+static char pc_gl[GUIDE_LINES][GUIDE_LINE_LEN];
 static lv_obj_t *canvas;
 static lv_obj_t *frame[4];
 static lv_color_t *cbuf;
@@ -491,7 +495,9 @@ static const char *pour_notice_short(uint8_t n) {
 }
 
 // Lista de los pasos de pesar: lo pesado en verde, el paso actual en blanco y el aviso en rojo
-static void pour_checklist(char *g, size_t n) {
+// g: GUIDE_LINES líneas seguidas de GUIDE_LINE_LEN bytes (puntero plano: el IDE de Arduino declara las funciones antes que las constantes)
+static void pour_checklist(char *gbuf) {
+  char (*g)[GUIDE_LINE_LEN] = reinterpret_cast<char (*)[GUIDE_LINE_LEN]>(gbuf);
   const core::PourGuideState &s = pourGuide.state();
   const core::GuideStep st = s.step;
   char done[2][96] = {"", ""};
@@ -548,23 +554,35 @@ static void pour_checklist(char *g, size_t n) {
       snprintf(hint, sizeof(hint), "#808080 SIGUE > GUARDA EL PESO#");
     }
   }
-  // 4 líneas en el diseño A (288 px) y 3 en el B (194 px): lo pesado, el paso y la pista
+  // 4 líneas en el diseño A (288 px) y 2 en el B (194 px): lo pesado, el paso y la pista
   const bool small = cfg.layout != 0;
-  if (st == core::GuideStep::Ready)
-    snprintf(g, n, "%s\n%s", now, hint);
-  else if (small)   // diseño B: solo el paso y la pista (la gráfica es más baja)
-    snprintf(g, n, "%s\n%s", now, hint);
-  else
-    snprintf(g, n, "#00C853 %s#\n#00C853 %s#\n%s\n%s", done[0], done[1], now, hint);
+  for (int i = 0; i < GUIDE_LINES; i++) g[i][0] = 0;
+  if (st == core::GuideStep::Ready || small) {   // diseño B: solo el paso y la pista (la gráfica es más baja)
+    snprintf(g[0], GUIDE_LINE_LEN, "%s", now);
+    snprintf(g[1], GUIDE_LINE_LEN, "%s", hint);
+  } else {
+    if (done[0][0]) snprintf(g[0], GUIDE_LINE_LEN, "#00C853 %s#", done[0]);
+    if (done[1][0]) snprintf(g[1], GUIDE_LINE_LEN, "#00C853 %s#", done[1]);
+    snprintf(g[2], GUIDE_LINE_LEN, "%s", now);
+    snprintf(g[3], GUIDE_LINE_LEN, "%s", hint);
+  }
+}
+
+// Una etiqueta por línea, del tamaño de su texto: un cambio de paso repinta solo las líneas que cambian.
+// Con una sola etiqueta del tamaño de la gráfica, cada cambio repintaba ~300 kpx (~180 ms dibujando sobre la
+// imagen que se ve) y la lista parpadeaba, sobre todo al pasar pasos seguidos con el encoder.
+static void guide_set(const char *g) {
+  for (int i = 0; i < GUIDE_LINES; i++) set_text(guide_ln[i], pc_gl[i], GUIDE_LINE_LEN, g + i * GUIDE_LINE_LEN);
 }
 
 // Solo se toca LVGL cuando algo cambia. Cada set_text, cambio de color o mostrar / ocultar invalida su zona
 // aunque el valor sea el mismo, y repintar de más (la lista ocupa toda la gráfica) satura la PSRAM y deja sin
 // datos al controlador RGB: la imagen tiembla (jitter). Las cachés se vacían al entrar en el modo.
-static char pc_cap[40], pc_capt[16], pc_guide[400], pc_next[16], pc_b0[12], pc_b2[16];
+static char pc_cap[40], pc_capt[16], pc_next[16], pc_b0[12], pc_b2[16];
 static uint32_t pc_tgt_col = 0xFFFFFFFF;
 static void pour_cache_reset() {
-  pc_cap[0] = pc_capt[0] = pc_guide[0] = pc_next[0] = pc_b0[0] = pc_b2[0] = 0;
+  pc_cap[0] = pc_capt[0] = pc_next[0] = pc_b0[0] = pc_b2[0] = 0;
+  for (auto &c : pc_gl) { c[0] = '\x01'; c[1] = 0; }   // nunca coincide: las líneas vacías también se vuelven a escribir
   pc_tgt_col = 0xFFFFFFFF;
 }
 static void show_obj(lv_obj_t *o, bool on) {
@@ -596,9 +614,9 @@ static void pour_refresh() {
   // Al pesar: la lista de pasos tapa la gráfica vacía (y la línea de depuración)
   if (weigh) {
     if (hist_n > 0 && t_state == T_ZERO) chart_clear();   // la curva del café anterior no asoma bajo la lista
-    static char g[400];
-    pour_checklist(g, sizeof(g));
-    set_text(lbl_guide, pc_guide, sizeof(pc_guide), g);
+    static char g[GUIDE_LINES][GUIDE_LINE_LEN];
+    pour_checklist(g[0]);
+    guide_set(g[0]);
     show_obj(lbl_guide, true);
     show_obj(lbl_dbg, false);
   } else {
@@ -994,6 +1012,7 @@ static void apply_layout() {
   // Lista de pasos de la guía: en el sitio de la gráfica (en el diseño B, debajo del estado DOT/WEN)
   lv_obj_set_pos(lbl_guide, CV_X + 2, cfg.layout ? CV_Y_B + 70 : CV_Y_A + 2);
   lv_obj_set_size(lbl_guide, CV_W - 4, cfg.layout ? cv_h - 72 : cv_h - 4);
+  for (int i = 2; i < GUIDE_LINES; i++) show_obj(guide_ln[i], !cfg.layout);   // el diseño B solo tiene sitio para 2 líneas
   if (cfg.debug) lv_obj_clear_flag(lbl_dbg, LV_OBJ_FLAG_HIDDEN);
   else           lv_obj_add_flag(lbl_dbg, LV_OBJ_FLAG_HIDDEN);
   lv_obj_update_layout(scr_main);
@@ -1185,13 +1204,19 @@ static void build_main() {
   mk_btn(scr_main, 746, 490, 130, 96, &font_bebas_56, "RECETA", main_btn_cb, 2, &lbl_btn2);
 
   // Pour-over guiado: las instrucciones del paso, encima de la gráfica (debajo de la línea de depuración)
-  lbl_guide = mk_label(scr_main, &font_bebas_56, C_WHITE, "");
-  lv_label_set_long_mode(lbl_guide, LV_LABEL_LONG_CLIP);
+  lbl_guide = lv_obj_create(scr_main);
+  lv_obj_remove_style_all(lbl_guide);
+  lv_obj_clear_flag(lbl_guide, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_set_style_bg_color(lbl_guide, lv_color_hex(C_BLACK), 0);
   lv_obj_set_style_bg_opa(lbl_guide, LV_OPA_COVER, 0);   // tapa la gráfica vacía mientras se pesa
-  lv_obj_set_style_pad_left(lbl_guide, 16, 0);
-  lv_obj_set_style_pad_top(lbl_guide, 10, 0);
-  lv_label_set_recolor(lbl_guide, true);                  // lo pesado en verde, los avisos en rojo
+  {
+    const lv_coord_t lh = lv_font_get_line_height(&font_bebas_56);
+    for (int i = 0; i < GUIDE_LINES; i++) {
+      guide_ln[i] = mk_label(lbl_guide, &font_bebas_56, C_WHITE, "");
+      lv_label_set_recolor(guide_ln[i], true);            // lo pesado en verde, los avisos en rojo
+      lv_obj_set_pos(guide_ln[i], 16, 8 + i * lh);   // 8: en el diseño B caben justas 2 líneas
+    }
+  }
   lv_obj_add_flag(lbl_guide, LV_OBJ_FLAG_HIDDEN);
   mk_btn(scr_main, 880, 490, 130, 96, &font_bebas_56, "MEN\xC3\x9A", main_btn_cb, 3);
 
@@ -1614,12 +1639,12 @@ static void check_all() {
         lv_label_set_text(cap_w, "5/10 CAFE MOLIDO");
         lv_obj_add_flag(lbl_dbg, LV_OBJ_FLAG_HIDDEN);   // al pesar, la lista tapa la línea de depuración
         lv_obj_clear_flag(lbl_guide, LV_OBJ_FLAG_HIDDEN);
-        lv_label_set_text(lbl_guide, lay ? "> QUITA EL VASO Y PON EL SERVER\n"
-                                           "#FF1744 CAF\xC3\x89 EN EL FILTRO: NO SE VUELVE#"
-                                         : "#00C853 VASO 999.9G    GRANOS 99.9G#\n"
-                                           "#00C853 SERVER 999.9G    V60 999.9G#\n"
-                                           "> QUITA EL VASO Y PON EL SERVER\n"
-                                           "#FF1744 CAF\xC3\x89 EN EL FILTRO: NO SE VUELVE#");
+        static const char worstA[GUIDE_LINES][GUIDE_LINE_LEN] = {
+            "#00C853 VASO 999.9G    GRANOS 99.9G#", "#00C853 SERVER 999.9G    V60 999.9G#",
+            "> QUITA EL VASO Y PON EL SERVER", "#FF1744 CAF\xC3\x89 EN EL FILTRO: NO SE VUELVE#"};
+        static const char worstB[GUIDE_LINES][GUIDE_LINE_LEN] = {
+            "> QUITA EL VASO Y PON EL SERVER", "#FF1744 CAF\xC3\x89 EN EL FILTRO: NO SE VUELVE#", "", ""};
+        guide_set(lay ? worstB[0] : worstA[0]);
       }
       for (const char *w : {"-99.9", "-999", "2000"}) {
         for (const char *r : {"99.9", "-.-"}) {
