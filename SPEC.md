@@ -567,8 +567,8 @@ Todas se resuelven con pruebas físicas en la **fase 0**, salvo la 5.
 | # | Pregunta | Cómo se resuelve | Afecta a |
 | :---: | :--- | :--- | :--- |
 | 1 | ¿Cuánta corriente da la salida de 5 V (PH2.0) de la 7B? ¿Basta para la DevKitC con WiFi (~100 mA, picos de ~300 mA)? | Medición | Alimentación (2.4) |
-| 2 | ¿Qué GPIO lleva el conector de sensor? ¿Sirve para la línea "datos listos"? | Esquema de la placa | Protocolo I2C (3.3) |
-| 3 | ¿El zumbador del kit es pasivo o activo? | Mirar el dorso o alimentarlo sin señal | Sonidos (4.5) |
+| 2 | ~~¿Qué GPIO lleva el conector de sensor?~~ **Resuelta (2026-12-12):** el conector GPIO de la 7B lleva el **GP6** | Placa | Protocolo I2C (3.3) |
+| 3 | ~~¿El zumbador es pasivo o activo?~~ **Resuelta (2026-12-07):** pasivo | Prueba | Sonidos (4.5) |
 | 4 | ¿La 18650 de 2500 mAh carga bien con el CS8501 (Waveshare recomienda < 2000 mAh)? | Carga completa vigilando la temperatura | Alimentación (2.4) |
 | 5 | ¿Encoders a la derecha o debajo de la pantalla? | Maqueta impresa | Caja (2.5) |
 
