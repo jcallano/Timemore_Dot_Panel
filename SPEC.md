@@ -311,6 +311,8 @@ Validado en hardware el 2026-11-07. Se basa en las tramas de de1app, [PR #345](h
 
 **Regla aprendida:** el límite del panel es el **ancho de banda de la PSRAM**, compartido con la lectura del bounce buffer. Cualquier cambio que concentre o duplique accesos a la PSRAM (forzar refrescos o copiar desde otro núcleo) produce rayas o parpadeo, aunque mejore los tiempos.
 
+**Observado el 2026-12-12 (sin resolver):** tras cambios rápidos de paso en el pour-over (encoder), rayas cortas **fijas** en el panel a la izquierda y bajo algunos textos, que **no estaban en el framebuffer** (volcado limpio) y no se borraban repintando toda la pantalla (orden `I`). Con la siguiente compilación (solo órdenes de diagnóstico nuevas) dejó de ocurrir: intermitente, quizá sensible a la disposición en memoria o a la temporización. Si vuelve: no tocar nada y mandar `W` (vuelca la caché del framebuffer a la PSRAM). Si se borran, el dato viejo estaba en la PSRAM y hay que volcar la caché tras cada copia; si no, ampliar el bounce buffer y espaciar los redibujados.
+
 **Herramienta:** el firmware vuelca el framebuffer por el puerto serie (comandos `d`/`D`) y [`tools/fbdump.ps1`](tools/fbdump.ps1) lo convierte a PNG. Sirve para distinguir los fallos de dibujo de los del panel.
 
 ---

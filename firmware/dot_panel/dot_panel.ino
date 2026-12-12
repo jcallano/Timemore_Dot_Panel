@@ -39,6 +39,7 @@
 #include "esp_random.h"
 #include "esp_lcd_panel_rgb.h"
 #include "esp_timer.h"
+#include "esp_cache.h"
 
 #define FW_VERSION "0.1.0"
 
@@ -1812,6 +1813,16 @@ void loop() {
       Serial.printf("[COP] traza %s\n", tr ? "ACTIVADA" : "desactivada");
     }
     else if (c == 'b') copro_beep(copro::BEEP_TEST);   // prueba del zumbador
+    else if (c == 'W') {                               // volcar la caché del framebuffer a la PSRAM (diagnóstico)
+      void *fb = nullptr;
+      esp_lcd_rgb_panel_get_frame_buffer(g_panel, 1, &fb);
+      const esp_err_t e = esp_cache_msync(fb, (size_t)SCR_W * SCR_H * 2, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+      Serial.printf("[UI] caché del framebuffer volcada (%s)\n", esp_err_to_name(e));
+    }
+    else if (c == 'I') {                               // repintar toda la pantalla (diagnóstico de restos en el panel)
+      if (lvgl_port_lock(100)) { lv_obj_invalidate(lv_scr_act()); lvgl_port_unlock(); }
+      Serial.println("[UI] pantalla entera invalidada");
+    }
     else if (c == 'R') { Serial.println("[UI] reinicio"); Serial.flush(); esp_restart(); }   // vacia la cola de la Dot
     else if (c == 'x') {                               // liberar / reconectar la Dot
       if (bridge_scale_released()) { Serial.println("[UI] reconectar Dot"); bridge_reconnect_scale(); }
