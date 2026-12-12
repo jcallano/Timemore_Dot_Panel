@@ -11,7 +11,8 @@
 | Archivo | Qué es |
 | :--- | :--- |
 | `caja.py` | Generador paramétrico. Todas las medidas están arriba, en variables |
-| `caja_cuerpo.stl` | Cuerpo de la caja |
+| `caja_frente.stl` | Frente: ventana, cristal, encoders y pisadores |
+| `caja_cuerpo.stl` | Cuerpo: laterales, techo y trasera |
 | `caja_base.stl` | Base con la electrónica |
 | `caja_pisador.stl` | Pisador del cristal (se imprimen 4) |
 | `render_caja.py` | Renders `renders/caja_*.png` |
@@ -19,7 +20,7 @@
 
 Comandos:
 
-- **Generar los STL:** `"C:\Program Files\FreeCAD 1.1\bin\freecadcmd.exe" caja.py` (unos 5 minutos). Al terminar comprueba los choques con los modelos de los componentes (`peor: 0.4 mm3`).
+- **Generar los STL:** `"C:\Program Files\FreeCAD 1.1\bin\freecadcmd.exe" caja.py` (unos 5 minutos). Al terminar comprueba los choques con los modelos de los componentes y que el frente, con la 7B y los encoders, entra en el cuerpo sin tocarlo (`peor: 0.x mm3`).
 - **Documentos de FreeCAD:** `"C:\Program Files\FreeCAD 1.1\bin\freecad.exe" documento_caja.py` guarda `caja.FCStd` (las piezas que se imprimen, con colores) y `caja_ensamble.FCStd` (las piezas con los componentes en su sitio, en grupos; 26 MB por el STEP de la 7B, fuera del repo). Son sólidos fijos: las medidas se cambian en `caja.py`.
 - **Renders:** `"C:\Program Files\FreeCAD 1.1\bin\freecad.exe" render_caja.py`, con la interfaz gráfica.
 
@@ -30,15 +31,17 @@ La maqueta del frente (`maqueta_frente.py`) queda como referencia.
 - **Forma:** cuña de 205 × 110 × 169 mm.
   - El frente va inclinado 20° y mide 180 mm a lo largo de la pendiente.
   - Las aristas exteriores van redondeadas con R6 y las paredes miden 2,6 mm.
-- **Cuerpo:** frente, laterales, techo y trasera.
-  - En el frente: la ventana del área visible, el cajeado del cristal (holgura de 0,4 mm por lado), los agujeros M7 de los encoders y 4 torretas con inserto M3 para los pisadores.
-  - En la trasera, todos los conectores, con etiquetas grabadas.
+- **Frente** (pieza propia, cortada 9 mm por detrás de la cara vista): la ventana del área visible, el cajeado del cristal (holgura de 0,4 mm por lado), los agujeros M7 de los encoders y 4 torretas con inserto M3 para los pisadores. La 7B, los pisadores y los encoders se montan en él en la mesa, boca abajo.
+  - Arriba, dos **ganchos** que suben a dos ranuras colgadas del techo del cuerpo.
+  - Abajo, dos **pestañas** que quedan bajo las torretas delanteras del cuerpo: las atrapan los tornillos de la base.
+  - Labios de centrado en los laterales.
+- **Cuerpo:** laterales, techo y trasera, con todos los conectores y etiquetas grabadas.
 - **Base:** bandeja de 8 mm con el redondeo inferior.
   - Labio de centrado en los laterales y la trasera.
-  - 4 columnas con tornillo M3 × 14 desde abajo a insertos M3 del cuerpo.
+  - 4 columnas con tornillo desde abajo a insertos M3 del cuerpo: M3 × 16 delante (pasan por la pestaña del frente) y M3 × 14 detrás.
   - Cajeados para las patas de goma.
   - **UPS JL-1P:** 4 torretas de 23 mm con inserto M2.5. Su USB-C de carga queda en la trasera.
-  - **DevKitC:** sobre un nervio central de 22 mm (los dupont van por debajo), con un tope con ranura delante y paso de brida. Sus USB-C quedan en la trasera.
+  - **DevKitC:** sobre un nervio central de 36 mm (los dupont van por debajo y tienen sitio para doblarse hacia arriba), con un tope con ranura delante y paso de brida. Sus USB-C quedan en la trasera.
   - **MAX31865 y NAU7802:** cajeados con paredes bajas, para cinta de doble cara.
 - **Pisadores:** aprietan el borde del cristal de la 7B (1 mm de grueso, fuera del marco del LCD) con una espuma de 1 mm.
 - **Trasera, vista desde detrás, de izquierda a derecha:**
@@ -58,7 +61,7 @@ Las variables están arriba en `caja.py`.
 | Interruptor basculante (hueco) | `SWITCH` | 13,2 × 19,4 mm (KCD1 típico) |
 | Alargador USB-C de panel (hueco y entre tornillos) | `USBX` | 12,6 × 6,8 mm, tornillos a 24 mm |
 | DevKitC (largo, ancho, posición de los USB-C) | `DK_LEN`, `DK_WID`, `DK_USB_CUT` | 69 × 25,4 mm, hueco de 26 × 8 mm |
-| MAX31865 y NAU7802 (placa) | `MAX_POCKET`, `NAU_POCKET` | 28,5 × 25,5 y 26 × 22 mm |
+| MAX31865 y NAU7802 (placa) | `MAX_POCKET`, `NAU_POCKET` | 28,5 × 25,5 y 30 × 28 mm |
 | Rosca de los EC11 | `ENC_HOLE` | Ø7,4 |
 | Zumbador | `BUZZER` | Ø12 |
 
@@ -66,9 +69,8 @@ Las variables están arriba en `caja.py`.
 
 ## Impresión (PETG)
 
-- **Cuerpo:** con el **techo sobre la cama**.
-  - El frente queda inclinado 20° y sale sin soportes.
-  - El borde de la ventana más alejado de la cama queda como un puente de 158 mm: pon soportes de árbol solo ahí.
+- **Frente:** **boca abajo**, con la cara vista sobre la cama: la ventana sale lisa y sin soportes. Los dedos de los ganchos vuelan 4 mm (sin soporte).
+- **Cuerpo:** con el **techo sobre la cama**, sin soportes.
 - **Base:** plana, con el suelo sobre la cama. El redondeo de R6 del borde inferior empieza en la cama: si las primeras capas se descuelgan, usa un brim.
 - **Pisadores:** planos.
 
@@ -77,7 +79,7 @@ Las variables están arriba en `caja.py`.
 1. **Insertos con el soldador:**
    - M3 × 5 × Ø4,2 en las 4 torretas de los pisadores y en las 4 del cierre;
    - M2.5 × 3 × Ø3,5 en las 4 del UPS.
-2. **Frente:**
+2. **Frente (en la mesa, boca abajo):**
    - la 7B en su cajeado, con el cristal hacia la ventana;
    - los 4 pisadores con una tira de espuma de 1 mm bajo el pie, con M3 × 8;
    - los encoders con su tuerca.
@@ -86,4 +88,5 @@ Las variables están arriba en `caja.py`.
    - el UPS (M2.5 × 6);
    - la DevKitC en su tope y su nervio, con una brida;
    - el MAX31865 y el NAU7802 con cinta de doble cara.
-5. **Cables:** deja coca suficiente para abrir la caja con la base al lado. Luego baja el cuerpo sobre la base y atorníllalo desde abajo.
+5. **Frente al cuerpo** (el cuerpo boca abajo, sin la base): conecta los cables de la 7B y los encoders, mete el frente desplazado unos 4,5 mm hacia la base, empújalo hacia dentro y deslízalo 4,5 mm hacia el techo, paralelo a la cara, hasta que los ganchos entren en las ranuras.
+6. **Base:** deja coca suficiente en los cables para abrir la caja con la base al lado. Pon la base y atorníllala desde abajo: los dos tornillos delanteros pasan por las pestañas del frente y lo dejan fijo.

@@ -21,6 +21,7 @@ EXPLODE = 120.0      # subida del cuerpo en la vista explosionada
 
 # Colores
 C_BODY = (0.93, 0.92, 0.89)
+C_FRONT = (0.90, 0.89, 0.86)
 C_BASE = (0.33, 0.34, 0.36)
 C_CLAMP = (0.85, 0.55, 0.20)
 C_DISPLAY = (0.10, 0.10, 0.12)
@@ -41,15 +42,16 @@ def pump():
 def main():
     ns = {"__file__": os.path.join(HERE, "caja.py"), "__name__": "caja", "CAJA_NO_RUN": True}
     exec(open(ns["__file__"], encoding="utf-8").read(), ns)
-    body, base, clamps = ns["build"]()
+    bezel, body, base, clamps = ns["build"]()
 
     doc = App.newDocument("render_caja")
     Gui.activateWorkbench("PartWorkbench")
     pump()
 
     top = []     # piezas que suben con el cuerpo en la vista explosionada
+    front = []   # piezas que salen hacia delante con el frente
 
-    def add(name, shape, color, with_body=False, lines=True):
+    def add(name, shape, color, with_body=False, lines=True, with_front=False):
         o = doc.addObject("Part::Feature", name)
         o.Shape = shape
         vo = o.ViewObject
@@ -59,19 +61,22 @@ def main():
         vo.LineWidth = 1.0
         if with_body:
             top.append(o)
+        if with_front:
+            front.append(o)
         return o
 
     o_body = add("Cuerpo", body, C_BODY, True)
+    o_front = add("Frente", bezel, C_FRONT, with_front=True)
     add("Base", base, C_BASE)
     for i, c in enumerate(clamps):
-        add("Pisador%d" % (i + 1), c, C_CLAMP, True)
+        add("Pisador%d" % (i + 1), c, C_CLAMP, with_front=True)
     d = ns["display_shape"]()
     if d is not None:
-        add("Pantalla_7B", d, C_DISPLAY, True, lines=False)
+        add("Pantalla_7B", d, C_DISPLAY, lines=False, with_front=True)
     for i, e in enumerate(ns["encoder_shapes"]()):
-        add("Encoder%d" % (i + 1), e, C_EC11, True, lines=False)
+        add("Encoder%d" % (i + 1), e, C_EC11, lines=False, with_front=True)
     for i, k in enumerate(ns["knob_shapes"]()):
-        add("Perilla%d" % (i + 1), k, C_KNOB, True)
+        add("Perilla%d" % (i + 1), k, C_KNOB, with_front=True)
 
     ups_stl = os.path.join(HERE, "ref", "JL-1P-with-18650-battery-holder.stl")
     if os.path.exists(ups_stl):
@@ -122,11 +127,16 @@ def main():
     view.setCameraType("Perspective")
 
     o_body.ViewObject.Transparency = 78
+    o_front.ViewObject.Transparency = 78
     camera(140, 32); fit(); shot("caja_interior.png")
     o_body.ViewObject.Transparency = 0
+    o_front.ViewObject.Transparency = 0
 
     for o in top:
         o.Placement = App.Placement(App.Vector(0, 0, EXPLODE), App.Rotation()).multiply(o.Placement)
+    out = ns["face_move"](0.0, 110.0)
+    for o in front:
+        o.Placement = App.Placement(out, App.Rotation()).multiply(o.Placement)
     camera(-35, 22); fit(); shot("caja_explosionada.png")
     camera(145, 28); fit(); shot("caja_explosionada_trasera.png")
 

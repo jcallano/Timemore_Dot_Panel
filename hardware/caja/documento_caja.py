@@ -1,7 +1,7 @@
 # Guarda la caja v1 como documentos de FreeCAD, con colores (hace falta la interfaz gráfica para los colores):
 #   "C:\Program Files\FreeCAD 1.1\bin\freecad.exe" documento_caja.py
 #
-#   caja.FCStd           solo las piezas que se imprimen: Cuerpo, Base y los 4 pisadores (en el repo)
+#   caja.FCStd           solo las piezas que se imprimen: Frente, Cuerpo, Base y los 4 pisadores (en el repo)
 #   caja_ensamble.FCStd  las piezas y los componentes (7B, EC11, perillas, UPS, DevKitC, módulos, GX16,
 #                        interruptor, zumbador, alargador USB) en su sitio, en grupos. Pesa por el STEP de
 #                        la 7B: queda fuera del repo, como ref/ (se regenera con este script).
@@ -22,7 +22,7 @@ LOG = os.path.join(HERE, "renders", "LISTO.txt")
 def main():
     ns = {"__file__": os.path.join(HERE, "caja.py"), "__name__": "caja", "CAJA_NO_RUN": True}
     exec(open(ns["__file__"], encoding="utf-8").read(), ns)
-    body, base, clamps = ns["build"]()
+    bezel, body, base, clamps = ns["build"]()
     rns = {"__file__": os.path.join(HERE, "render_caja.py"), "__name__": "render_caja_colores"}
     src = open(rns["__file__"], encoding="utf-8").read()
     exec(src.split("def pump")[0], rns)      # solo los colores de render_caja.py
@@ -41,6 +41,7 @@ def main():
         doc = App.newDocument(name)
         Gui.updateGui()
         g_print = doc.addObject("App::DocumentObjectGroup", "Piezas_impresas")
+        feature(doc, "Frente", bezel, rns["C_FRONT"], g_print)
         feature(doc, "Cuerpo", body, rns["C_BODY"], g_print)
         feature(doc, "Base", base, rns["C_BASE"], g_print)
         for i, c in enumerate(clamps):

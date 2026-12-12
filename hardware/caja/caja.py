@@ -37,6 +37,10 @@ HB = 8.0             # altura de la junta cuerpo/base (por encima del redondeo i
 LIP_H = 4.0          # labio de centrado de la base
 LIP_T = 1.6
 FITL = 0.25          # holgura del labio
+SPLIT_N = 9.0        # el frente es una pieza aparte: corte paralelo a la cara vista, 9 mm por dentro
+SLIDE = 4.5          # el frente se mete más bajo y se sube esto para enganchar los ganchos de arriba
+HOOK_X = 60.0        # ganchos de arriba en x = ±60
+TAB_T, TAB_GAP = 3.0, 0.2  # pestañas de abajo del frente (bajo las torretas delanteras)
 
 # ---------------------------------------------------------------- frente: pantalla y encoders
 GLASS_W, GLASS_H = 192.96, 110.76    # cristal de la 7B (plano de Waveshare 2025-10-25)
@@ -77,12 +81,12 @@ UPS_PORT_ZC = 3.25                   # centro del USB-C sobre la cara inferior d
 # ESP32-S3-DevKitC-1 (69 x 25.4, sin agujeros): dupont por debajo, el USB-C en la pared trasera.
 DK_X = 72.0
 DK_LEN, DK_WID = 69.0, 25.4          # (MEDIR)
-DK_LIFT = 22.0                       # cara inferior del PCB sobre el suelo
+DK_LIFT = 36.0                       # cara inferior del PCB sobre el suelo: dupont hacia abajo y sitio para doblarlos
 DK_PORT_ZC = 1.6 + 1.6               # centro de los USB-C sobre la cara inferior del PCB
 
 # Módulos pequeños: cajeado con paredes bajas (pegar con cinta de doble cara o tornillo M2.5 rosca chapa)
 MAX_POCKET = (-60.0, 76.0, 28.5, 25.5)   # x0, y0, ancho, fondo — MAX31865 (MEDIR)
-NAU_POCKET = (-26.0, 78.0, 26.0, 22.0)   # NAU7802 (MEDIR)
+NAU_POCKET = (-28.0, 74.0, 30.0, 28.0)   # NAU7802: caben la SparkFun Qwiic (25,4 x 25,4) y la Adafruit (MEDIR)
 POCKET_WALL, POCKET_H = 1.2, 2.0
 
 # ---------------------------------------------------------------- pared trasera (x, z de cada elemento)
@@ -94,7 +98,7 @@ GX16_D = 16.2
 GX16_PT100 = (-42.0, 42.0)
 GX16_CELDA = (-12.0, 42.0)
 BUZZER = (20.0, 42.0, 12.4, 6.0)     # zumbador Ø12: alojamiento por dentro y rejilla
-USBX = (47.0, 42.0, 12.6, 6.8, 24.0) # alargador USB-C de panel para la 7B: hueco y entre tornillos (MEDIR)
+USBX = (47.0, 64.0, 12.6, 6.8, 24.0) # alargador USB-C de panel para la 7B: hueco y entre tornillos (MEDIR)
 LABELS = True
 FONT = "C:/Windows/Fonts/arialbd.ttf"
 
@@ -162,38 +166,94 @@ def front_inner_y(z):
     return T / C + z * S / C
 
 
-# ---------------------------------------------------------------- cuerpo
-def make_body():
-    outer, inner = wedge(0.0), wedge(T)
-    shell = outer.cut(inner)
-    body = shell.common(box(-W, -10, HB, 2 * W, D + 20, H + 10))
+# ---------------------------------------------------------------- frente y cuerpo
+# La cáscara se parte con un plano paralelo al frente, SPLIT_N mm por dentro de la cara vista:
+#   FRENTE: la cara con la ventana, el cajeado del cristal, los encoders y los pisadores. Se monta en la mesa,
+#           boca abajo, con la 7B, los pisadores y los encoders.
+#   CUERPO: laterales, techo y trasera.
+# Montaje del frente en el cuerpo (con el cuerpo boca abajo, sin la base): se mete el frente SLIDE mm más bajo
+# a lo largo de la pendiente, se empuja hacia dentro y se sube SLIDE mm: sus dos ganchos entran en las
+# ranuras del techo. Abajo, sus dos pestañas quedan bajo las torretas delanteras y las atrapan los tornillos
+# de la base.
+def u_top_inner(n):
+    """u (a lo largo del frente) donde la cara interior del techo corta el plano que está n mm por dentro."""
+    return (H - T + n * S) / C
 
-    # --- frente
+
+def hook_u0():
+    return u_top_inner(SPLIT_N) - 9.0
+
+
+def make_shell():
+    outer, inner = wedge(0.0), wedge(T)
+    shell = outer.cut(inner).common(box(-W, -10, HB, 2 * W, D + 20, H + 10))
+    front_half = on_face(box(-W, -60, -SPLIT_N, 2 * W, L + 120, 80))
+    bezel = front_features(shell.common(front_half), outer)
+    body = body_features(shell.cut(front_half), outer)
+    return bezel.removeSplitter(), body.removeSplitter()
+
+
+def front_features(bezel, outer):
     rim = box(-GLASS_PW / 2 - RIM_T, GLASS_U0 - RIM_T, -T - RIM_H, GLASS_PW + 2 * RIM_T, GLASS_PH + 2 * RIM_T, RIM_H + 0.5)
-    body = body.fuse(on_face(rim).common(outer))
+    bezel = bezel.fuse(on_face(rim).common(outer))
     pocket = box(-GLASS_PW / 2, GLASS_U0, -T - RIM_H - 1, GLASS_PW, GLASS_PH, RIM_H + 1)
-    body = body.cut(on_face(pocket))
-    # la ventana, despues del marco (el marco rellena el frente)
+    bezel = bezel.cut(on_face(pocket))
+    # la ventana, después del marco (el marco rellena el frente)
     win = rrect(VIEW_W, VIEW_H, VIEW_R).extrude(App.Vector(0, 0, T + 2))
     win.translate(App.Vector(0, GLASS_UC + VIEW_DU, -T - 1))
-    body = body.cut(on_face(win))
+    bezel = bezel.cut(on_face(win))
 
     for ex in (-ENC_PITCH / 2.0, ENC_PITCH / 2.0):
-        body = body.cut(on_face(cyl(ENC_HOLE / 2.0, T + 2, App.Vector(ex, ENC_U, -T - 1))))
+        bezel = bezel.cut(on_face(cyl(ENC_HOLE / 2.0, T + 2, App.Vector(ex, ENC_U, -T - 1))))
 
     for (cx, cu) in clamp_spots():
         boss = cyl(CLAMP_BOSS_D / 2.0, CLAMP_BOSS_H + 0.5, App.Vector(cx, cu, -T - CLAMP_BOSS_H))
         hole = cyl(INSERT_M3_D / 2.0, INSERT_M3_L + 0.1, App.Vector(cx, cu, -T - CLAMP_BOSS_H - 0.1))
-        body = body.fuse(on_face(boss).common(outer)).cut(on_face(hole))
+        bezel = bezel.fuse(on_face(boss).common(outer)).cut(on_face(hole))
 
-    # --- torretas del cierre (inserto M3 desde abajo)
-    z0 = HB + LIP_H
-    for (px, py) in post_spots():
+    # ganchos de arriba: brazo perpendicular al frente y dedo que sube a la ranura del techo
+    u0 = hook_u0()
+    for hx in (-HOOK_X, HOOK_X):
+        arm = box(hx - 9.0, u0 - 3.3, -(SPLIT_N + 7.0), 18.0, 3.0, SPLIT_N + 7.0 - (T - 0.5))
+        finger = box(hx - 9.0, u0 - 0.3, -(SPLIT_N + 7.0), 18.0, SLIDE - 0.5, 3.0)
+        bezel = bezel.fuse(on_face(arm.fuse(finger)))
+
+    # pestañas de abajo: bajo las torretas delanteras del cuerpo, con el paso del tornillo de la base
+    z0 = HB + LIP_H + TAB_GAP
+    for (px, py) in post_spots()[:2]:
+        sx = 1.0 if px > 0 else -1.0
+        xin = W / 2.0 - T - 0.3
+        x0 = xin - 9.5 if sx > 0 else -xin           # 9,5 de ancho: la izquierda pasa junto a la torreta del UPS
+        tab = box(x0, 0.0, z0, 9.5, py + 6.0, TAB_T).common(outer)
+        tab = tab.cut(cyl(SCREW_D / 2.0, TAB_T + 2, App.Vector(px, py, z0 - 1)))
+        bezel = bezel.fuse(tab)
+
+    # labios de centrado en los laterales, por dentro del cuerpo
+    lip = wedge(T + FITL).cut(wedge(T + FITL + LIP_T))
+    lip = lip.common(on_face(box(-W, -60, -(SPLIT_N + 5.0), 2 * W, L + 120, 5.5)))
+    lip = lip.common(box(-W, -10, 34.0, 2 * W, D + 20, H - T - 14.0 - 34.0))
+    xs = W / 2.0 - T - FITL - LIP_T - 0.5
+    lip = lip.common(box(xs, -10, 0, 10, D + 20, H)).fuse(lip.common(box(-xs - 10, -10, 0, 10, D + 20, H)))
+    bezel = bezel.fuse(lip)
+    return bezel
+
+
+def body_features(body, outer):
+    # torretas del cierre (inserto M3 desde abajo). Las delanteras, más altas: debajo va la pestaña del frente
+    for i, (px, py) in enumerate(post_spots()):
+        z0 = HB + LIP_H + ((TAB_GAP + TAB_T) if i < 2 else 0.0)
         post = cyl(POST_D / 2.0, POST_H, App.Vector(px, py, z0))
         hole = cyl(INSERT_M3_D / 2.0, INSERT_M3_L + 1.0, App.Vector(px, py, z0 - 0.1))
         body = body.fuse(post.common(outer)).cut(hole)
 
-    # --- pared trasera
+    # ranuras de los ganchos del frente, en dos bloques colgados del techo
+    u0 = hook_u0()
+    for hx in (-HOOK_X, HOOK_X):
+        block = on_face(box(hx - 12.0, u0, -(SPLIT_N + 10.0), 24.0, 25.0, 9.7)).common(outer)
+        slot = on_face(box(hx - 9.5, u0 - 1.0, -(SPLIT_N + 7.3), 19.0, SLIDE + 1.5, 3.6))
+        body = body.fuse(block).cut(slot)
+
+    # pared trasera
     zu = ups_port_z()
     body = body.cut(back_cut(UPS_X, zu, rrect(*USBC_CUT)))
     body = body.cut(back_cut(DK_X, dk_port_z(), rrect(*DK_USB_CUT)))
@@ -217,7 +277,7 @@ def make_body():
     if LABELS and os.path.exists(FONT):
         for (txt, x, z) in label_spots():
             body = body.cut(engrave(txt, x, z))
-    return body.removeSplitter()
+    return body
 
 
 def clamp_spots():
@@ -229,7 +289,9 @@ def clamp_spots():
 
 def post_spots():
     xi = W / 2.0 - T - POST_D / 2.0 + 1.0
-    yf = front_inner_y(HB + LIP_H + POST_H) + POST_D / 2.0 - 1.0
+    # las delanteras, detrás del corte del frente (2,5 mm de margen a media altura)
+    zf = HB + LIP_H + TAB_GAP + TAB_T + POST_H / 2.0
+    yf = (SPLIT_N + 2.5 + POST_D / 2.0 + zf * S) / C
     yb = D - T - POST_D / 2.0 + 1.0
     return [(-xi, yf), (xi, yf), (-xi, yb), (xi, yb)]
 
@@ -440,15 +502,20 @@ def small_modules():
 
 # ---------------------------------------------------------------- ejecución
 def build():
-    body = make_body()
+    bezel, body = make_shell()
     base = make_base()
     clamps = [clamp_on_face(cx, cu) for (cx, cu) in clamp_spots()]
-    return body, base, clamps
+    return bezel, body, base, clamps
 
 
-def check(body, base, clamps):
-    """Choques entre las piezas impresas y los modelos de los componentes (mm3)."""
-    printed = {"cuerpo": body, "base": base}
+def face_move(du, dw):
+    """Desplazamiento en el mundo de du a lo largo del frente y dw hacia fuera (normal al frente)."""
+    return App.Vector(0, du * S - dw * C, du * C + dw * S)
+
+
+def check(bezel, body, base, clamps):
+    """Choques entre las piezas impresas y los modelos de los componentes (mm3), y el montaje del frente."""
+    printed = {"frente": bezel, "cuerpo": body, "base": base}
     for i, c in enumerate(clamps):
         printed["pisador%d" % (i + 1)] = c
     parts = {}
@@ -467,33 +534,45 @@ def check(body, base, clamps):
             parts[k] = v
     print("Comprobación de choques (mm3):")
     worst = 0.0
+
+    def report(name, v):
+        nonlocal worst
+        if v > 0.5:
+            print("  %-34s %.1f" % (name, v))
+        worst = max(worst, v)
+
     for pn, ps in printed.items():
         for cn, cs in parts.items():
-            if not ps.BoundBox.intersect(cs.BoundBox):
-                continue
-            v = ps.common(cs).Volume
-            if v > 0.5:
-                print("  %-10s x %-12s %.1f" % (pn, cn, v))
-            worst = max(worst, v)
+            if ps.BoundBox.intersect(cs.BoundBox):
+                report("%s x %s" % (pn, cn), ps.common(cs).Volume)
     if "7B" in parts:
         for cn in ("UPS", "DevKitC", "MAX31865", "NAU7802"):
-            v = parts["7B"].common(parts[cn]).Volume
-            if v > 0.5:
-                print("  7B x %s %.1f" % (cn, v))
-            worst = max(worst, v)
-    v = body.common(base).Volume
-    if v > 0.5:
-        print("  cuerpo x base %.1f" % v)
-    worst = max(worst, v)
+            report("7B x %s" % cn, parts["7B"].common(parts[cn]).Volume)
+    report("cuerpo x base", body.common(base).Volume)
+    report("frente x cuerpo", bezel.common(body).Volume)
+    report("frente x base", bezel.common(base).Volume)
+
+    # Montaje: el frente con todo lo que lleva (7B, encoders, pisadores) entra SLIDE mm más bajo, empujado
+    # hacia dentro desde 30 mm, y luego sube SLIDE mm. En ningún punto debe tocar el cuerpo (aún sin la base).
+    group = [("frente", bezel)] + [("pisador%d" % (i + 1), c) for i, c in enumerate(clamps)]
+    group += [(k, v) for k, v in parts.items() if k == "7B" or k.startswith("EC11")]
+    for (du, dw) in ((-SLIDE, 30.0), (-SLIDE, 15.0), (-SLIDE, 6.0), (-SLIDE, 2.0), (-SLIDE, 0.0),
+                     (-SLIDE * 0.5, 0.0), (-1.0, 0.0)):
+        mv = face_move(du, dw)
+        for n, s in group:
+            m = s.copy()
+            m.translate(mv)
+            if m.BoundBox.intersect(body.BoundBox):
+                report("montaje (u %.1f, fuera %.0f): %s x cuerpo" % (du, dw, n), m.common(body).Volume)
     print("  peor: %.1f mm3" % worst)
     return worst
 
 
 if __name__ == "__main__" or not App.GuiUp:
     if not globals().get("CAJA_NO_RUN"):
-        body, base, clamps = build()
+        bezel, body, base, clamps = build()
         doc = App.newDocument("caja")
-        for name, shape in (("Cuerpo", body), ("Base", base), ("Pisador", make_clamp())):
+        for name, shape in (("Frente", bezel), ("Cuerpo", body), ("Base", base), ("Pisador", make_clamp())):
             o = doc.addObject("Part::Feature", name)
             o.Shape = shape
             out = os.path.join(HERE, "caja_%s.stl" % name.lower())
@@ -502,4 +581,4 @@ if __name__ == "__main__" or not App.GuiUp:
             print("%-8s %.0f x %.0f x %.0f mm, %.0f cm3 -> %s" % (name, bb.XLength, bb.YLength, bb.ZLength,
                                                                 shape.Volume / 1000.0, os.path.basename(out)))
         doc.recompute()
-        check(body, base, clamps)
+        check(bezel, body, base, clamps)
