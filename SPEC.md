@@ -543,6 +543,17 @@ Cada fase termina con un firmware que funciona, probado con la Dot real, y con u
 - Coste estimado: 26–40 USD en componentes por unidad (50–80 USD contando prototipos). Autonomía estimada: 30–50 min por carga.
 - **Condición para empezar:** que la fase 4 demuestre que la temperatura aporta en el uso diario.
 
+### Fase 10 (mejora propuesta, 2026-12-12) — Dos básculas: vertido, goteo y agua en el lecho
+- **Idea** (J. Gagné, *The Physics of Filter Coffee*, cap. 11.2 y 11.3): el V60 en un soporte sobre una báscula (A) y el server debajo, sobre otra (B):
+  - agua total = A + B, y su derivada es el **caudal de la tetera**;
+  - bebida = B, y su derivada es el **caudal de goteo**;
+  - **agua retenida en el lecho** = A − tara del V60 con el café: sube con cada vertido y baja en el drawdown (molienda, finos, filtro).
+  - Con la PT100 en el lecho (cap. 11.3), la temperatura del slurry en la misma gráfica.
+- **Referencia revisada:** pakoquijano/Acaia_Scale_Web (web, varias básculas Acaia a la vez, CSV). Sirve como prueba de concepto; su caudal es la diferencia cruda de 1 s y no deriva goteo ni retención.
+- **Báscula A (soporte, V60 Timemore Vector y base Delta: pesado):** la Dot y la BooKoo Mini no aguantan el conjunto. Propuesta: **célula de carga de 5 kg + conversor (NAU7802 o HX711 a 80 Hz) leída por el coprocesador**, bajo una plataforma impresa para el soporte. Mismo reloj que el resto (sin sincronizar dos básculas BLE), ~10–15 USD. La Dot queda bajo el server (B), que pesa poco.
+- **Por resolver:** peso real del montaje (elegir la célula), deriva térmica y ruido de la célula, alinear en el tiempo la célula (copro) con la Dot (BLE, ~100 ms de retraso), un módulo del núcleo para los dos pesos con autotest simulado, y la pantalla (tres curvas + temperatura; drawdown real en el resumen).
+- **Condición para empezar:** la unidad montada en su caja y los modos actuales probados con el coprocesador.
+
 ---
 
 ## 6. Decisiones pendientes
