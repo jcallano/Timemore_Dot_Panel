@@ -42,8 +42,8 @@ La maqueta del frente (`maqueta_frente.py`) queda como referencia.
   - Cajeados para las patas de goma.
   - **UPS JL-1P:** 4 torretas de 23 mm con inserto M2.5. Su USB-C de carga queda en la trasera.
   - **DevKitC:** sobre un nervio central de 36 mm (los dupont van por debajo y tienen sitio para doblarse hacia arriba), con un tope con ranura delante y paso de brida. Sus USB-C quedan en la trasera.
-  - **MAX31865 y NAU7802** (los de Adafruit): sobre postes de 10 mm con M2.5 rosca chapa en sus agujeros de Ø2,5, con las borneras hacia la trasera y sitio delante de ellas para doblar los cables.
-    - El MAX31865 solo tiene dos agujeros, del lado de las borneras: por el lado de los pines apoya en dos topes.
+  - **MAX31865 y NAU7802** (los de Adafruit): sobre torres de 10 mm (Ø8 con cono de refuerzo en la raíz y punta de Ø5,5) con M2.5 rosca chapa en sus agujeros de Ø2,5, con las borneras hacia la trasera y sitio delante de ellas para doblar los cables.
+    - El MAX31865 solo tiene dos agujeros, del lado de las borneras: por el lado de los pines apoya en un nervio continuo con reborde y dos cartelas.
     - Entre los dos quedan 12 mm para el cable STEMMA QT del NAU7802.
   - **Placa de rieles** (perforada de 4 × 6 cm con 3,3 V, 5 V y GND): plana en el centro de la base, sobre 4 postes de 8 mm con agujero piloto para M2 rosca chapa. Debajo caben las soldaduras y alrededor queda sitio para meter los dupont.
 - **Pisadores:** aprietan el borde del cristal de la 7B (1 mm de grueso, fuera del marco del LCD) con una espuma de 1 mm.

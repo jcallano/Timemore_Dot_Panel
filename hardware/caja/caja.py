@@ -89,10 +89,11 @@ DK_PORT_ZC = 1.6 + 1.6               # centro de los USB-C sobre la cara inferio
 # agujeros de Ø2,5. Las borneras miran a la trasera (hacia sus GX16) con sitio para doblar los cables.
 # MOD_AT es la esquina de la placa con x e y mínimas; la placa va sin girar (bornera hacia +Y).
 MOD_LIFT = 10.0                          # cara inferior de las placas sobre el suelo
-MOD_POST_D, MOD_PILOT_D, MOD_PILOT_L = 5.0, 2.1, 6.0
+MOD_POST_D, MOD_PILOT_D, MOD_PILOT_L = 8.0, 2.1, 6.0
+MOD_TIP_D, MOD_TIP_L = 5.5, 3.5             # punta fina: las patas de las borneras asoman hasta 3 mm por debajo
 MAX_SIZE = (25.4, 27.94)
 MAX_HOLES = [(2.54, 25.4), (22.86, 25.4)]          # solo dos, del lado de las borneras
-MAX_RESTS = [(1.4, 1.4), (24.0, 1.4)]              # topes sin tornillo del lado de los pines
+MAX_LEDGE = (-2.0, 1.2)                  # nervio de apoyo bajo el borde de los pines (y desde el borde)
 MAX_AT = (-58.0, 82.0)
 NAU_SIZE = (25.4, 22.86)
 NAU_HOLES = [(2.54, 2.54), (2.54, 20.32), (22.86, 2.54), (22.86, 20.32)]
@@ -103,7 +104,8 @@ NAU_AT = (-20.7, 87.0)                   # 12 mm libres a cada lado para los STE
 RAILS = (-5.0, 55.0, 60.0, 40.0)        # centro x, centro y, largo (X), ancho (Y)
 RAILS_LIFT = 8.0                         # cara inferior del PCB sobre el suelo
 RAILS_HOLE_IN = 2.0                      # centro de los agujeros desde el borde
-RAILS_POST_D, RAILS_PILOT_D, RAILS_PILOT_L = 5.0, 1.8, 6.0   # tornillo M2 rosca chapa
+RAILS_POST_D, RAILS_PILOT_D, RAILS_PILOT_L = 8.0, 1.8, 6.0   # tornillo M2 rosca chapa
+RAILS_TIP_D, RAILS_TIP_L = 5.0, 2.5
 
 # ---------------------------------------------------------------- pared trasera (x, z de cada elemento)
 USBC_CUT = (13.0, 7.5, 2.5)          # hueco para la clavija USB-C con su funda (ancho, alto, radio)
@@ -122,7 +124,8 @@ BUZ_STACK = 12.0                      # cara del zumbador a cara trasera de la p
 BUZ_TO_TOP = 23.0                     # centro del zumbador al borde del conector
 BUZ_HOLE_PITCH = 16.0
 BUZ_HOLE_IN = 3.5                     # centro de los agujeros desde el borde del conector (MEDIR)
-BUZ_POST_D, BUZ_PILOT_D, BUZ_PILOT_L = 5.0, 2.1, 6.0   # Ø5: entre los postes queda el conector
+BUZ_POST_D, BUZ_PILOT_D, BUZ_PILOT_L = 7.0, 2.1, 6.0
+BUZ_TIP_D, BUZ_TIP_L = 5.0, 6.6          # Ø5 junto a la placa: entre las puntas cabe el conector
 USBX = (47.0, 64.0, 12.6, 6.8, 24.0) # alargador USB-C de panel para la 7B: hueco y entre tornillos (MEDIR)
 LABELS = True
 FONT = "C:/Windows/Fonts/arialbd.ttf"
@@ -141,6 +144,20 @@ def box(x0, y0, z0, dx, dy, dz):
 
 def cyl(r, h, p, d=App.Vector(0, 0, 1)):
     return Part.makeCylinder(r, h, p, d)
+
+
+def tower(p, d, h, body_d, tip_d=None, tip_l=0.0, flare=2.5):
+    """Torre robusta desde p en la dirección d (unitaria), de largo h: cono de refuerzo en la raíz
+    (body_d + 2*flare -> body_d en 'flare' mm), cuerpo de Ø body_d y, si se pide, una punta de Ø tip_d
+    en los últimos tip_l mm. Empieza 0.5 mm por dentro de la pared o el suelo para fundirse con ellos."""
+    d = App.Vector(d)
+    body_l = h - (tip_l if tip_d else 0.0)
+    t = cyl(body_d / 2.0, body_l + 0.5, p - d * 0.5, d)
+    if flare > 0:
+        t = t.fuse(Part.makeCone(body_d / 2.0 + flare, body_d / 2.0, flare, p - d * 0.01, d))
+    if tip_d:
+        t = t.fuse(cyl(tip_d / 2.0, tip_l + 0.01, p + d * (body_l - 0.01), d))
+    return t
 
 
 def rrect(w, h, r):
@@ -299,7 +316,8 @@ def body_features(body, outer):
     # postes del módulo: llegan a la cara de la placa del lado del zumbador
     post_l = BUZ_STACK - BUZ_PCB_T
     for (hx, hz) in buzzer_holes():
-        body = body.fuse(cyl(BUZ_POST_D / 2.0, post_l + 0.5, App.Vector(hx, D - T + 0.5, hz), App.Vector(0, -1, 0)))
+        body = body.fuse(tower(App.Vector(hx, D - T, hz), App.Vector(0, -1, 0), post_l, BUZ_POST_D,
+                               BUZ_TIP_D, BUZ_TIP_L, flare=2.0))
         body = body.cut(cyl(BUZ_PILOT_D / 2.0, BUZ_PILOT_L + 0.1,
                             App.Vector(hx, D - T - post_l - 0.1, hz), App.Vector(0, 1, 0)))
     for (gx, gz) in [(0, 0)] + [(3.6 * math.cos(a * math.pi / 3), 3.6 * math.sin(a * math.pi / 3)) for a in range(6)]:
@@ -392,6 +410,14 @@ def make_base():
     for (hx, hy) in UPS_HOLES:
         px, py = UPS_X + hy, yc - hx
         base = base.fuse(cyl(UPS_POST_D / 2.0, UPS_LIFT + 0.5, App.Vector(px, py, T - 0.5)))
+        # el portapilas no deja engordarla: nervio de 2.4 mm hacia fuera (lejos del portapilas), de 6 mm
+        # o hasta la pared trasera (por dentro del cuerpo)
+        if hx > 0:                                   # torretas delanteras: el nervio va hacia -Y
+            rl = 6.0
+            base = base.fuse(box(px - 1.2, py - rl, T - 0.5, 2.4, rl, UPS_LIFT + 0.5))
+        else:                                        # traseras: hacia +Y, sin pasar del labio
+            rl = min(6.0, D - T - FITL - 0.15 - py)
+            base = base.fuse(box(px - 1.2, py, T - 0.5, 2.4, rl, UPS_LIFT + 0.5))
         base = base.cut(cyl(INSERT_M25_D / 2.0, INSERT_M25_L + 0.1, App.Vector(px, py, T + UPS_LIFT - INSERT_M25_L)))
 
     # DevKitC: nervio central bajo el PCB (entre las dos filas de dupont), tope delantero con ranura y
@@ -406,14 +432,21 @@ def make_base():
     base = base.cut(box(DK_X - 6.0, y0 + DK_LEN - 16.0, T + DK_LIFT - 6.0, 12.0, 4.0, 3.0))  # brida
 
     # MAX31865 y NAU7802: postes con agujero piloto (M2.5 rosca chapa) y los topes del MAX31865
-    for (px, py, screw) in module_posts():
-        base = base.fuse(cyl(MOD_POST_D / 2.0 if screw else 1.3, MOD_LIFT + 0.5, App.Vector(px, py, T - 0.5)))
-        if screw:
-            base = base.cut(cyl(MOD_PILOT_D / 2.0, MOD_PILOT_L + 0.1, App.Vector(px, py, T + MOD_LIFT - MOD_PILOT_L)))
+    for (px, py) in module_posts():
+        base = base.fuse(tower(App.Vector(px, py, T), App.Vector(0, 0, 1), MOD_LIFT, MOD_POST_D, MOD_TIP_D, MOD_TIP_L))
+    # MAX31865: nervio de apoyo a lo largo del borde de los pines, con un reborde que lo retiene
+    y0l, y1l = MAX_AT[1] + MAX_LEDGE[0], MAX_AT[1] + MAX_LEDGE[1]
+    base = base.fuse(box(MAX_AT[0], y0l, T - 0.5, MAX_SIZE[0], y1l - y0l, MOD_LIFT + 0.5))
+    base = base.fuse(box(MAX_AT[0], y0l, T + MOD_LIFT - 0.01, MAX_SIZE[0], -MAX_LEDGE[0] - 0.3, 1.6 + 1.0))
+    for gx in (MAX_AT[0] + 4.0, MAX_AT[0] + MAX_SIZE[0] - 6.4):          # dos cartelas por delante
+        base = base.fuse(box(gx, y0l - 2.5, T - 0.5, 2.4, 2.5, 6.0))
+    for (px, py) in module_posts():
+        base = base.cut(cyl(MOD_PILOT_D / 2.0, MOD_PILOT_L + 0.1, App.Vector(px, py, T + MOD_LIFT - MOD_PILOT_L)))
 
     # placa de rieles: 4 postes con agujero piloto para M2 rosca chapa
     for (px, py) in rails_holes():
-        base = base.fuse(cyl(RAILS_POST_D / 2.0, RAILS_LIFT + 0.5, App.Vector(px, py, T - 0.5)))
+        base = base.fuse(tower(App.Vector(px, py, T), App.Vector(0, 0, 1), RAILS_LIFT, RAILS_POST_D,
+                               RAILS_TIP_D, RAILS_TIP_L))
         base = base.cut(cyl(RAILS_PILOT_D / 2.0, RAILS_PILOT_L + 0.1,
                             App.Vector(px, py, T + RAILS_LIFT - RAILS_PILOT_L)))
     return base.removeSplitter()
@@ -481,10 +514,9 @@ def buzzer_holes():
 
 
 def module_posts():
-    """(x, y, con_tornillo) de los postes del MAX31865 y del NAU7802 en el mundo."""
-    out = [(MAX_AT[0] + hx, MAX_AT[1] + hy, True) for (hx, hy) in MAX_HOLES]
-    out += [(MAX_AT[0] + hx, MAX_AT[1] + hy, False) for (hx, hy) in MAX_RESTS]
-    out += [(NAU_AT[0] + hx, NAU_AT[1] + hy, True) for (hx, hy) in NAU_HOLES]
+    """(x, y) de los postes con tornillo del MAX31865 y del NAU7802 en el mundo."""
+    out = [(MAX_AT[0] + hx, MAX_AT[1] + hy) for (hx, hy) in MAX_HOLES]
+    out += [(NAU_AT[0] + hx, NAU_AT[1] + hy) for (hx, hy) in NAU_HOLES]
     return out
 
 
@@ -690,7 +722,7 @@ def small_modules():
         pcb = pcb.cut(cyl(1.5, 5.0, App.Vector(hx, yp + 1.0, hz), App.Vector(0, -1, 0)))
     can = cyl(bd / 2.0 - 0.2, yw - yp, App.Vector(bx, yp, bz), App.Vector(0, 1, 0))
     conn = box(bx - 5.0, yp, ztop - 7.0, 10.0, 6.0, 6.5)            # conector acodado (3 pines)
-    plug = box(bx - 6.0, yp - 3.0, ztop - 0.5, 12.0, 11.0, 16.0)    # clavija y cables hacia arriba
+    plug = box(bx - 6.0, yp - 3.0, ztop - 0.5, 12.0, 9.5, 16.0)     # clavija y cables hacia arriba
     out["Zumbador"] = pcb.fuse([can, conn, plug])
     ux, uz, uw, uh, up = USBX
     out["USB_panel"] = box(ux - uw / 2 + 0.3, D - T - 20.0, uz - uh / 2 + 0.3, uw - 0.6, 20.0 + T, uh - 0.6).fuse(
