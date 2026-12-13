@@ -98,7 +98,7 @@ def main():
     add("Interruptor", mods["Interruptor"], C_BLACK, True)
     for n, s, col in ns["buzzer_module_parts"]():
         add("Zumbador_" + n, s, col, True)
-    add("USB_panel", mods["USB_panel"], C_BLACK, True)
+    add("USB_carga", mods["USB_carga"], C_BLACK, True)
     doc.recompute()
     pump()
 

@@ -3,7 +3,7 @@
 #
 #   caja.FCStd           solo las piezas que se imprimen: Frente, Cuerpo, Base y los 4 pisadores (en el repo)
 #   caja_ensamble.FCStd  las piezas y los componentes (7B, EC11, perillas, UPS, DevKitC, módulos, GX16,
-#                        interruptor, zumbador, alargador USB) en su sitio, en grupos. Pesa por el STEP de
+#                        interruptor, zumbador, USB-C de carga) en su sitio, en grupos. Pesa por el STEP de
 #                        la 7B: queda fuera del repo, como ref/ (se regenera con este script).
 # Las piezas son sólidos fijos (no paramétricos): para cambiar medidas, edita caja.py y vuelve a ejecutar esto.
 # Al terminar escribe renders/LISTO.txt y se cierra sola.
@@ -79,7 +79,7 @@ def main():
             g.addObject(gz)
             for n, s, col in ns["buzzer_module_parts"]():
                 feature(doc, "Zumbador_" + n, s, col, gz)
-            feature(doc, "Alargador_USB", mods["USB_panel"], rns["C_BLACK"], g)
+            feature(doc, "USB_carga", mods["USB_carga"], rns["C_BLACK"], g)
         doc.recompute()
         Gui.updateGui()
         v = Gui.ActiveDocument.ActiveView

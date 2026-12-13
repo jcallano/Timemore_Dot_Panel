@@ -2,7 +2,7 @@
 
 | Frente | Trasera |
 | :---: | :---: |
-| <img src="renders/caja_frente.png" width="400" alt="Caja de frente: pantalla de 7 pulgadas y dos perillas debajo"> | <img src="renders/caja_trasera.png" width="400" alt="Trasera: USB-C de carga, interruptor, dos GX16, zumbador y dos USB-C de programación"> |
+| <img src="renders/caja_frente.png" width="400" alt="Caja de frente: pantalla de 7 pulgadas y dos perillas debajo"> | <img src="renders/caja_trasera.png" width="400" alt="Trasera: USB-C de carga, interruptor, dos GX16, zumbador y USB-C del coprocesador"> |
 | **Interior (cuerpo transparente)** | **Explosionada** |
 | <img src="renders/caja_interior.png" width="400" alt="Interior: 7B con sus pisadores, encoders, UPS, DevKitC, MAX31865 y NAU7802 en la base"> | <img src="renders/caja_explosionada.png" width="400" alt="Cuerpo levantado sobre la base con la electrónica"> |
 
@@ -40,7 +40,7 @@ La maqueta del frente (`maqueta_frente.py`) queda como referencia.
   - Labio de centrado en los laterales y la trasera.
   - 4 columnas con tornillo desde abajo a insertos M3 del cuerpo: M3 × 16 delante (pasan por la pestaña del frente) y M3 × 14 detrás.
   - Cajeados para las patas de goma.
-  - **UPS JL-1P:** 4 torretas de 23 mm con inserto M2.5. Su USB-C de carga queda en la trasera.
+  - **UPS JL-1P:** 4 torretas de 23 mm con inserto M2.5. Su USB-C queda dentro: se carga por el USB-C de panel de la trasera, soldado a su entrada.
   - **DevKitC:** sobre un nervio central de 36 mm (los dupont van por debajo y tienen sitio para doblarse hacia arriba), con un tope con ranura delante y paso de brida. Sus USB-C quedan en la trasera.
   - **MAX31865 y NAU7802** (los de Adafruit): sobre torres de 10 mm (Ø8 con cono de refuerzo en la raíz y punta de Ø5,5) con M2.5 rosca chapa en sus agujeros de Ø2,5, con las borneras hacia la trasera y sitio delante de ellas para doblar los cables.
     - El MAX31865 solo tiene dos agujeros, del lado de las borneras: por el lado de los pines apoya en un nervio continuo con reborde y dos cartelas.
@@ -49,11 +49,13 @@ La maqueta del frente (`maqueta_frente.py`) queda como referencia.
 - **Pisadores:** aprietan el borde del cristal de la 7B (1 mm de grueso, fuera del marco del LCD) con una espuma de 1 mm.
 - **Trasera, vista desde detrás, de izquierda a derecha:**
   - USB-C de la DevKitC ("COPRO");
-  - alargador USB-C de la 7B ("PANTALLA");
+  - USB-C de carga ("CARGA"): hembra de panel a presión, de 2 hilos, soldada a la entrada del UPS;
   - rejilla del zumbador. Por dentro, el módulo Keyes (21 × 29,5 mm) va en vertical con el conector arriba: el zumbador entra en un aro de Ø12,4 apoyado en la pared y la placa se atornilla a dos postes con M2.5 rosca chapa;
   - GX16 de la célula ("CELDA");
   - GX16 de la PT100 ("PT100");
-  - USB-C de carga del UPS ("CARGA"), con el interruptor ON/OFF encima.
+  - interruptor ON/OFF, basculante mini a presión.
+
+El interruptor y el USB-C de carga van a presión: la pared se rebaja por dentro a 1,6 mm alrededor de sus huecos para que agarren las pestañas. La 7B no tiene USB por fuera: se actualiza por BLE y, para recuperarla, se abre la caja.
 
 ## Antes de imprimir: medir con las piezas reales
 
@@ -61,8 +63,9 @@ Las variables están arriba en `caja.py`.
 
 | Pieza | Variable | Valor puesto |
 | :--- | :--- | :--- |
-| Interruptor basculante (hueco) | `SWITCH` | 13,2 × 19,4 mm (KCD1 típico) |
-| Alargador USB-C de panel (hueco y entre tornillos) | `USBX` | 12,6 × 6,8 mm, tornillos a 24 mm |
+| Interruptor basculante | `SWITCH`, `SWITCH_FLANGE` | Medido: cuerpo 10 × 15, marco 11 × 16, 17 mm de fondo; hueco 10,2 × 15,2 |
+| USB-C de carga de panel | `CHARGE`, `CHARGE_FLANGE` | Medido: cuerpo 14 × 6, brida 16 × 10, 15 mm de fondo; hueco 14,2 × 6,2 |
+| Grosor de panel que admiten sus pestañas | `CLIP_WALL` | 1,6 mm |
 | DevKitC (largo, ancho, posición de los USB-C) | `DK_LEN`, `DK_WID`, `DK_USB_CUT` | 69 × 25,4 mm, hueco de 26 × 8 mm |
 | MAX31865 y NAU7802 (si no son los de Adafruit) | `MAX_SIZE`, `MAX_HOLES`, `NAU_SIZE`, `NAU_HOLES` | 25,4 × 27,94 con 2 agujeros y 25,4 × 22,86 con 4 |
 | Placa de rieles (tamaño y agujeros) | `RAILS`, `RAILS_HOLE_IN` | 60 × 40 mm, agujeros a 2 mm de los bordes |
@@ -89,7 +92,7 @@ Las variables están arriba en `caja.py`.
    - la 7B en su cajeado, con el cristal hacia la ventana;
    - los 4 pisadores con una tira de espuma de 1 mm bajo el pie, con M3 × 8;
    - los encoders con su tuerca.
-3. **Trasera:** los GX16, el interruptor, el módulo del zumbador (2 × M2.5 × 6 rosca chapa) y el alargador USB-C.
+3. **Trasera:** los GX16, el interruptor, el módulo del zumbador (2 × M2.5 × 6 rosca chapa) y el USB-C de carga, con sus cables soldados a la entrada del UPS.
 4. **Base:**
    - el UPS (M2.5 × 6);
    - la DevKitC en su tope y su nervio, con una brida;

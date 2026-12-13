@@ -73,12 +73,13 @@ Panel de control físico, independiente y de código abierto para la báscula **
 | 8 | **Batería 18650 Li-ion 2500 mAh** en una **caja empotrable con tapa para 1 × 18650**, con cable al conector **PH2.0** de la placa de 7" | Alimentación; se cambia abriendo la tapa | Batería disponible; ✅ cajas pedidas |
 | 8b | **Segunda 18650 de repuesto** + **cargador externo** | Se carga fuera mientras la otra está en uso | Por comprar (cargador opcional si ya hay uno) |
 | 8c | **Placa de protección 1S** (DW01 + MOSFET, ≥ 3 A), si las celdas no traen protección propia | Protección contra cortocircuito y sobredescarga de la celda | ~0.5 USD |
-| 9 | **Interruptor basculante** de panel (≥ 3 A), en serie con el positivo de la batería | Corte total para almacenamiento. Los deslizantes pequeños (SS12D00, 0.5 A) no aguantan los ~0.7 A del sistema. | ✅ Pedido (anotar su tamaño para el hueco de la caja) |
+| 9 | **Interruptor basculante** de panel (≥ 3 A), en serie con el positivo de la batería | Corte total para almacenamiento. Los deslizantes pequeños (SS12D00, 0.5 A) no aguantan los ~0.7 A del sistema. | ✅ Disponible: basculante mini, cuerpo 10 × 15, marco 11 × 16 mm |
 | 10 | **Kit de cables PH2.0** (2, 3, 4, 5 y 6 pines, 15 cm, 26 AWG) | **No encaja en la 7B** (sus conectores son HY2.0, 2026-12-12). Sirve dentro de la caja para los módulos (encoders, MAX31865, zumbador) | ✅ Pedido (OMR 3.52) |
 | 11 | Caja impresa en **PETG** (Creality K1 Max) | Carcasa | Filamento |
 | 12 | **Insertos roscados de latón M2 / M2.5 / M3** (kit surtido) + tornillos Allen M2.5 y M3 | Roscas metálicas en la caja impresa: placa de 7", MAX31865, tapa trasera | Por comprar (~6–10 USD) |
 | 14 | **Módulo UPS JL-1P** de 5 V con portapilas 18650 (89,4 × 22 mm, 4 agujeros Ø3,2) | Alimenta las dos placas y carga la 18650 por su USB-C (sección 2.4) | Disponible |
-| 15 | **Alargador USB-C macho-hembra de montaje en panel** (con orejas de tornillo, USB 2.0 con datos, 20–30 cm) | Lleva el USB-C de programación de la 7B a la trasera de la caja. Medir su hueco y la distancia entre tornillos (`USBX` en `caja.py`) | Por comprar |
+| 15 | ~~Alargador USB-C de panel para la 7B~~ | Descartado (2026-12-13): la 7B se actualiza por BLE y, para recuperarla, se abre la caja | — |
+| 15b | **USB-C hembra de panel, de 2 hilos, a presión** (cuerpo 14 × 6, brida 16 × 10 mm) | Entrada de carga en la trasera, soldada a la entrada del UPS | ✅ Disponible |
 | 16 | **GX16 de 4 pines** (hembra de panel + macho de cable) | Célula de carga (fase 10): E+, E−, A+, A−. Mismo agujero de 16 mm | Comprado |
 | 17 | **Patas de goma** adhesivas Ø10 × 1–3 mm (4) + tornillos M3 × 14 (cierre) y M2.5 × 6 (UPS) | Base de la caja | Por comprar |
 | 13 | **Soldador Aneng SL108** con punta para insertos | Montaje de los insertos y soldaduras (pines del MAX31865, conector GX16) | ✅ Comprado |
@@ -171,7 +172,7 @@ Si el módulo lleva transistor (PNP tipo S8550), alimentarlo a **3V3**: a 5 V no
 
 ### 2.4. Alimentación
 
-**Cambio (2026-12-12): módulo UPS JL-1P de 5 V con su 18650.** Va en la base de la caja y alimenta las dos placas; se carga por su propio USB-C, que sale por la pared trasera ("CARGA"). Sustituye la caja empotrable y el conector de batería de la 7B, que queda sin usar. Lo de abajo sobre la batería en la 7B queda como alternativa.
+**Cambio (2026-12-12): módulo UPS JL-1P de 5 V con su 18650.** Va en la base de la caja y alimenta las dos placas; se carga por un USB-C hembra de panel, de 2 hilos, soldado a su entrada ("CARGA" en la trasera). Sustituye la caja empotrable y el conector de batería de la 7B, que queda sin usar. Lo de abajo sobre la batería en la 7B queda como alternativa.
 - **Cableado:** salida de 5 V del UPS → **interruptor basculante** (ON/OFF en la trasera) → **conector POWER de la 7B** (5V y GND) y **pin 5V de la DevKitC**. Con el interruptor apagado el UPS sigue cargando.
 - **Por comprobar antes de cerrar:** que la 7B arranca alimentada por su conector POWER (es su salida de 5 V; meter 5 V por ahí la alimenta si no hay un diodo en medio). Si no, entrar por su USB-C.
 - **Programar por USB con el interruptor apagado:** así el PC no se encuentra con el UPS en la misma línea de 5 V.
@@ -195,8 +196,8 @@ Si el módulo lleva transistor (PNP tipo S8550), alimentarlo a **3V3**: a 5 V no
 
 - **Caja v1 (2026-12-12), en [`hardware/caja/`](hardware/caja/README.md):** cuña de **205 × 125 × 169 mm** con el frente inclinado **20°**, **encoders debajo** de la pantalla y todas las aristas redondeadas (R6). Dos piezas: el **cuerpo** (frente, laterales, techo y trasera) y la **base** con la electrónica, unidas con 4 tornillos M3 desde abajo; y 4 **pisadores** que sujetan el cristal de la 7B por el borde.
 - **En la base:** UPS JL-1P con su 18650, DevKitC (USB-C a la trasera), MAX31865, NAU7802 y una placa perforada de 4 × 6 cm con los rieles de 3,3 V, 5 V y GND.
-- **En la trasera:** USB-C de carga (UPS), interruptor ON/OFF, GX16 de la PT100 y GX16 de la célula de carga, rejilla del zumbador, USB-C de programación de la 7B (alargador de panel) y USB-C de la DevKitC. Etiquetas grabadas.
-- Los USB-C de la 7B quedan a ~4 cm del borde del cristal, por dentro: por eso la 7B se programa con un **alargador USB-C macho-hembra de panel**. Con la actualización por BLE (fase 8b) el USB solo hace falta para recuperar una placa.
+- **En la trasera:** USB-C de carga (de panel, al UPS), interruptor ON/OFF, GX16 de la PT100 y GX16 de la célula de carga, rejilla del zumbador, USB-C de la DevKitC. Etiquetas grabadas.
+- Los USB-C de la 7B quedan dentro de la caja: se actualiza por BLE (fase 8b) y, para recuperarla por USB, se abre la caja.
 - Medidas anteriores (maqueta): frente de ~256 × 128 mm con los encoders a la derecha o ~210 × 174 mm debajo; el usuario eligió debajo.
 - **Material:** **PETG** en la **Creality K1 Max** (ABS como alternativa). No usar PLA: junto a la máquina hay calor y vapor, y el PLA se deforma a ~55 °C.
 - **Fijaciones:**

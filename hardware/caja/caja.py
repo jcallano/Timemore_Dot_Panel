@@ -108,10 +108,19 @@ RAILS_POST_D, RAILS_PILOT_D, RAILS_PILOT_L = 8.0, 1.8, 6.0   # tornillo M2 rosca
 RAILS_TIP_D, RAILS_TIP_L = 5.0, 2.5
 
 # ---------------------------------------------------------------- pared trasera (x, z de cada elemento)
-USBC_CUT = (13.0, 7.5, 2.5)          # hueco para la clavija USB-C con su funda (ancho, alto, radio)
-UPS_USB = (UPS_X, None)              # z según la altura del módulo
 DK_USB_CUT = (26.0, 8.0, 3.0)        # los dos USB-C de la DevKitC
-SWITCH = (-78.0, 58.0, 13.2, 19.4)   # basculante KCD1 típico, en vertical (MEDIR)
+# Basculante mini medido: cuerpo 10 x 15, marco 11 x 16, 17 mm de fondo con los terminales. En vertical.
+SWITCH = (-78.0, 58.0, 10.2, 15.2)   # x, z, hueco ancho, hueco alto
+SWITCH_FLANGE = (11.0, 16.0)
+SWITCH_DEPTH = 17.0
+# USB-C hembra de panel a presión, de 2 hilos (solo alimentación): va soldado a la entrada del UPS, cuyo
+# propio USB-C queda dentro. Medido: cuerpo 14 x 6, brida 16 x 10, 15 mm de fondo.
+CHARGE = (47.0, 64.0, 14.2, 6.2, 1.0)  # x, z, hueco ancho, hueco alto, radio
+CHARGE_FLANGE = (16.0, 10.0)
+CHARGE_DEPTH = 15.0
+# Las pestañas a presión no agarran en 2,6 mm: la pared se rebaja por dentro alrededor de esos dos huecos.
+CLIP_WALL = 1.6                      # grosor de la pared en el rebaje (MEDIR el panel que admiten)
+CLIP_MARGIN = 3.0                    # rebaje: margen alrededor del hueco
 GX16_D = 16.2
 GX16_PT100 = (-42.0, 42.0)
 GX16_CELDA = (-12.0, 42.0)
@@ -126,7 +135,6 @@ BUZ_HOLE_PITCH = 16.0
 BUZ_HOLE_IN = 3.5                     # centro de los agujeros desde el borde del conector (MEDIR)
 BUZ_POST_D, BUZ_PILOT_D, BUZ_PILOT_L = 7.0, 2.1, 6.0
 BUZ_TIP_D, BUZ_TIP_L = 5.0, 6.6          # Ø5 junto a la placa: entre las puntas cabe el conector
-USBX = (47.0, 64.0, 12.6, 6.8, 24.0) # alargador USB-C de panel para la 7B: hueco y entre tornillos (MEDIR)
 LABELS = True
 FONT = "C:/Windows/Fonts/arialbd.ttf"
 
@@ -296,17 +304,16 @@ def body_features(body, outer):
         body = body.fuse(block).cut(slot)
 
     # pared trasera
-    zu = ups_port_z()
-    body = body.cut(back_cut(UPS_X, zu, rrect(*USBC_CUT)))
     body = body.cut(back_cut(DK_X, dk_port_z(), rrect(*DK_USB_CUT)))
+    # interruptor y USB-C de carga, a presión: hueco pasante y rebaje por dentro para las pestañas
     sx, sz, sw, sh = SWITCH
-    body = body.cut(back_cut(sx, sz, rrect(sw, sh, 0.6)))
+    cx, cz, cw, ch, cr = CHARGE
+    recess = 1.0 + T - CLIP_WALL
+    for (x, z, w, h, r) in ((sx, sz, sw, sh, 0.6), (cx, cz, cw, ch, cr)):
+        body = body.cut(back_cut(x, z, rrect(w, h, r)))
+        body = body.cut(back_cut(x, z, rrect(w + 2 * CLIP_MARGIN, h + 2 * CLIP_MARGIN, 2.0), depth=recess))
     for (gx, gz) in (GX16_PT100, GX16_CELDA):
         body = body.cut(back_cut(gx, gz, Part.Face(Part.Wire(Part.makeCircle(GX16_D / 2.0)))))
-    ux, uz, uw, uh, upitch = USBX
-    body = body.cut(back_cut(ux, uz, rrect(uw, uh, 1.5)))
-    for dx in (-upitch / 2.0, upitch / 2.0):
-        body = body.cut(back_cut(ux + dx, uz, Part.Face(Part.Wire(Part.makeCircle(1.6)))))
     # zumbador: alojamiento por dentro (aro) y rejilla de 7 agujeros
     bx, bz, bd, bdepth = BUZZER
     ring = Part.Face(Part.Wire(Part.makeCircle(bd / 2.0 + 1.6))).cut(Part.Face(Part.Wire(Part.makeCircle(bd / 2.0))))
@@ -354,12 +361,11 @@ def dk_port_z():
 
 
 def label_spots():
-    ux, uz = USBX[0], USBX[1]
-    return [("CARGA", UPS_X, ups_port_z() - 8.5),
-            ("ON/OFF", SWITCH[0], SWITCH[1] + SWITCH[3] / 2.0 + 3.0),
+    cx, cz = CHARGE[0], CHARGE[1]
+    return [("CARGA", cx, cz - CHARGE_FLANGE[1] / 2.0 - 4.5),
+            ("ON/OFF", SWITCH[0], SWITCH[1] + SWITCH_FLANGE[1] / 2.0 + 4.5),
             ("PT100", GX16_PT100[0], GX16_PT100[1] - 13.0),
             ("CELDA", GX16_CELDA[0], GX16_CELDA[1] - 13.0),
-            ("PANTALLA", ux, uz - 9.0),
             ("COPRO", DK_X, dk_port_z() - 9.0)]
 
 
@@ -711,8 +717,11 @@ def small_modules():
         gx.append(inside.fuse([flange, nut]))
     out["GX16"] = gx
     sx, sz, sw, sh = SWITCH
-    out["Interruptor"] = box(sx - sw / 2 + 0.2, D - T - 18.0, sz - sh / 2 + 0.2, sw - 0.4, 18.0 + T, sh - 0.4).fuse(
-        box(sx - sw / 2 - 1.0, D, sz - sh / 2 - 1.0, sw + 2.0, 2.5, sh + 2.0))
+    fw, fh = SWITCH_FLANGE
+    yi = D - CLIP_WALL                                  # cara interior en el rebaje
+    out["Interruptor"] = box(sx - sw / 2 + 0.2, yi - SWITCH_DEPTH - 6.0, sz - sh / 2 + 0.2, sw - 0.4,
+                             SWITCH_DEPTH + 6.0 + CLIP_WALL, sh - 0.4).fuse(   # cuerpo, terminales y faston
+        box(sx - fw / 2, D, sz - fh / 2, fw, 2.5, fh))                         # marco y tecla por fuera
     bx, bz, bd, bdepth = BUZZER
     yw = D - T - 0.01                                   # cara interior de la pared
     yp = yw - (BUZ_STACK - BUZ_PCB_T)                   # cara de la placa del lado del zumbador
@@ -724,9 +733,12 @@ def small_modules():
     conn = box(bx - 5.0, yp, ztop - 7.0, 10.0, 6.0, 6.5)            # conector acodado (3 pines)
     plug = box(bx - 6.0, yp - 3.0, ztop - 0.5, 12.0, 9.5, 16.0)     # clavija y cables hacia arriba
     out["Zumbador"] = pcb.fuse([can, conn, plug])
-    ux, uz, uw, uh, up = USBX
-    out["USB_panel"] = box(ux - uw / 2 + 0.3, D - T - 20.0, uz - uh / 2 + 0.3, uw - 0.6, 20.0 + T, uh - 0.6).fuse(
-        box(ux - up / 2 - 4, D, uz - 5, up + 8, 1.6, 10))
+    cx, cz, cw, ch, cr = CHARGE
+    fw, fh = CHARGE_FLANGE
+    out["USB_carga"] = box(cx - cw / 2 + 0.2, yi - CHARGE_DEPTH, cz - ch / 2 + 0.2, cw - 0.4,
+                           CHARGE_DEPTH + CLIP_WALL, ch - 0.4).fuse([
+        box(cx - 3.0, yi - CHARGE_DEPTH - 10.0, cz - 2.5, 6.0, 10.0, 5.0),         # salida de los dos cables
+        box(cx - fw / 2, D, cz - fh / 2, fw, 1.6, fh)])                            # brida por fuera
     return out
 
 
