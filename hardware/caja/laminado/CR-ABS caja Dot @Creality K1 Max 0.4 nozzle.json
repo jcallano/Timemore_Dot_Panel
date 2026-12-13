@@ -16,10 +16,10 @@
         "0"
     ],
     "cool_plate_temp": [
-        "100"
+        "95"
     ],
     "cool_plate_temp_initial_layer": [
-        "100"
+        "95"
     ],
     "default_filament_colour": [
         "#2B2D30"
@@ -31,10 +31,10 @@
         "1"
     ],
     "eng_plate_temp": [
-        "100"
+        "95"
     ],
     "eng_plate_temp_initial_layer": [
-        "100"
+        "95"
     ],
     "fan_cooling_layer_time": [
         "15"
@@ -77,10 +77,10 @@
     ],
     "from": "User",
     "hot_plate_temp": [
-        "100"
+        "95"
     ],
     "hot_plate_temp_initial_layer": [
-        "100"
+        "95"
     ],
     "inherits": "CR-ABS @Creality K1 Max 0.4 nozzle",
     "is_custom_defined": "0",
@@ -107,10 +107,10 @@
         "15"
     ],
     "textured_plate_temp": [
-        "100"
+        "95"
     ],
     "textured_plate_temp_initial_layer": [
-        "100"
+        "95"
     ],
     "version": "7.3.67.61"
 }
