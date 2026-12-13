@@ -71,7 +71,9 @@ Las variables están arriba en `caja.py`.
 
 **Orientación de la 7B:** se ha supuesto que, vista de frente, sus USB-C quedan a la derecha y la fila de conectores HY2.0 a la izquierda (como en el STEP). Comprobarlo con la placa.
 
-## Impresión (PETG)
+## Impresión (PETG o ABS)
+
+**ABS en la K1 Max:** en `laminado/` están el perfil de filamento `CR-ABS caja Dot` y el de proceso `caja Dot ABS`. Se cargan en Creality Print con Archivo → Importar → Importar configuraciones. El filamento compensa la contracción con 99,4 % (si no, el cristal no entra en su cajeado). Si una pieza de prueba sale grande o pequeña, ajústalo en Filamento → Contracción. El proceso usa 6 perímetros, para que las paredes de 2,6 mm salgan macizas, 30 % de giroide y brim de 8 mm. Hay que imprimir con la tapa cerrada y el ventilador trasero apagado.
 
 - **Frente:** **boca abajo**, con la cara vista sobre la cama: la ventana sale lisa y sin soportes. Los dedos de los ganchos vuelan 4 mm (sin soporte).
 - **Cuerpo:** con el **techo sobre la cama**, sin soportes.
