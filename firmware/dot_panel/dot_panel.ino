@@ -79,8 +79,9 @@ static const int CV_Y_A = 298, CV_Y_B = 392;
 static const int N_PTS = 250;
 
 // ================================================================ configuracion (NVS)
-enum Mode : uint8_t { M_ESP = 0, M_POUR = 1, M_WEN = 2 };
-static const char *MODE_NAME[] = {"ESPRESSO", "POUR OVER", "WENDOUGEE"};
+enum Mode : uint8_t { M_ESP = 0, M_POUR = 1, M_WEN = 2, M_AERO = 3 };
+static constexpr uint8_t N_MODES = 4;
+static const char *MODE_NAME[] = {"ESPRESSO", "POUR OVER", "WENDOUGEE", "AEROPRESS"};
 
 struct Cfg {
   uint8_t version;
@@ -91,17 +92,24 @@ struct Cfg {
   float wen_dose, wen_ratio;
   uint8_t bright, layout, debug, auto_start, auto_stop;
   uint8_t volume;   // zumbador del coprocesador, 0-100 % (versión 2)
+  // AeroPress guiada (versión 3). aero_inv: 0 estándar, 1 invertida (float para editarla como los demás campos)
+  float aero_dose, aero_ratio, aero_steep_s, aero_inv;
 };
 // Versión 1: sin volume. Cabe en el mismo tamaño (el byte de relleno), así que se distingue por la versión.
-static const uint8_t CFG_VERSION = 2;
+// Versiones 1 y 2: 44 bytes, sin la AeroPress (se añade con sus valores de fábrica).
+static const uint8_t CFG_VERSION = 3;
+static constexpr size_t CFG_V2_SIZE = 44;
+static_assert(offsetof(Cfg, aero_dose) == CFG_V2_SIZE, "la AeroPress va tras los campos de la versión 2");
 static const uint8_t VOLUME_DEFAULT = 60;
 static Cfg cfg;
 static bool cfg_dirty = false;
 static Preferences prefs;
 
+static void cfg_aero_defaults(Cfg &c) { c.aero_dose = 15.0f; c.aero_ratio = 15.0f; c.aero_steep_s = 120.0f; c.aero_inv = 0.0f; }
 static void cfg_defaults() {
   cfg = Cfg{CFG_VERSION, M_ESP, 18.0f, 2.0f, 15.0f, 16.0f, 30.0f, 30.0f, 18.0f, 2.0f,
             100, 0, 1, 1, 1, VOLUME_DEFAULT};
+  cfg_aero_defaults(cfg);
 }
 static void cfg_load() {
   cfg_defaults();
@@ -109,11 +117,19 @@ static void cfg_load() {
   Cfg tmp;
   size_t n = prefs.getBytes("cfg", &tmp, sizeof(tmp));
   prefs.end();
-  if (n == sizeof(tmp) && tmp.mode <= M_WEN) {
-    if (tmp.version == 1) { tmp.version = CFG_VERSION; tmp.volume = VOLUME_DEFAULT; cfg_dirty = true; }
-    if (tmp.version == CFG_VERSION) cfg = tmp;
+  if (n == CFG_V2_SIZE && (tmp.version == 1 || tmp.version == 2) && tmp.mode <= M_WEN) {
+    if (tmp.version == 1) tmp.volume = VOLUME_DEFAULT;
+    tmp.version = CFG_VERSION;
+    cfg_aero_defaults(tmp);
+    cfg = tmp;
+    cfg_dirty = true;
+  } else if (n == sizeof(tmp) && tmp.version == CFG_VERSION && tmp.mode < N_MODES) {
+    cfg = tmp;
   }
   if (cfg.volume > 100) cfg.volume = VOLUME_DEFAULT;
+  if (!(cfg.aero_dose >= 5 && cfg.aero_dose <= 30 && cfg.aero_ratio >= 5 && cfg.aero_ratio <= 20 &&
+        cfg.aero_steep_s >= 10 && cfg.aero_steep_s <= 600 && (cfg.aero_inv == 0 || cfg.aero_inv == 1)))
+    cfg_aero_defaults(cfg);
 }
 // Escritura en flash solo al salir de una pantalla de ajustes y si hubo cambios.
 static void cfg_save() {
@@ -125,8 +141,20 @@ static void cfg_save() {
   Serial.println("[CFG] ajustes guardados");
 }
 
-static float mode_dose()  { return cfg.mode == M_ESP ? cfg.esp_dose  : cfg.mode == M_POUR ? cfg.pour_dose  : cfg.wen_dose; }
-static float mode_ratio() { return cfg.mode == M_ESP ? cfg.esp_ratio : cfg.mode == M_POUR ? cfg.pour_ratio : cfg.wen_ratio; }
+static float mode_dose() {
+  switch (cfg.mode) {
+    case M_ESP: return cfg.esp_dose;   case M_POUR: return cfg.pour_dose;
+    case M_AERO: return cfg.aero_dose; default: return cfg.wen_dose;
+  }
+}
+static float mode_ratio() {
+  switch (cfg.mode) {
+    case M_ESP: return cfg.esp_ratio;   case M_POUR: return cfg.pour_ratio;
+    case M_AERO: return cfg.aero_ratio; default: return cfg.wen_ratio;
+  }
+}
+// Espresso y AeroPress: guiados por core::EspGuide; pour-over por core::PourGuide; Wendougee, sin guía
+static bool esp_mode() { return cfg.mode == M_ESP || cfg.mode == M_AERO; }
 static float mode_target(){ return mode_dose() * mode_ratio(); }
 
 // ================================================================ estado de la preparacion
@@ -367,7 +395,7 @@ static void chart_add(int16_t T, int16_t f, int16_t w) {
 
 // ================================================================ timer
 static void timer_btn_text() {
-  if (cfg.mode == M_POUR) return;   // pour-over guiado: el botón lo escribe la guía (pour_refresh)
+  if (cfg.mode == M_POUR || esp_mode()) return;   // modos guiados: el botón lo escribe la guía
   lv_label_set_text(lbl_timer_btn, t_state == T_ZERO ? "INICIO" : t_state == T_RUN ? "PARAR" : "CERO");
 }
 static void timer_start() {
@@ -751,6 +779,538 @@ static void pour_tare() {
   pour_refresh();
 }
 
+// ================================================================ espresso y AeroPress guiados (núcleo común)
+// La guía es core::EspGuide, la misma que el OLED (src/core/esp_guide.*): dosificador, granos, vaso del molino,
+// café molido (retención), puck y taza, shot y resumen; en la AeroPress, tu taza, la AeroPress, agua, infusión,
+// prensado, bebida y resumen. El panel es su anfitrión: el peso de la Dot con la tara de la guía (g_tare, la
+// misma variable que el pour-over: nunca están activas a la vez), el cronómetro, la gráfica, el shot (en
+// pequeño, lo de 45_espresso.ino del OLED: arranque con botón o con la primera gota sostenida, fin solo o con
+// botón, goteo de 3 s) y los vasos recordados en la NVS (espacio "espg").
+// Botones: TARA, SIGUE > (en el shot, INICIO / PARAR), < ATRÁS (en la receta, RECETA) y MENÚ.
+static core::EspGuide espGuide;
+static bool g_esp_dirty = true;
+static uint32_t g_tare_ms = 0;                 // última tara de la guía
+static float g_still_raw = 0.0f;               // peso quieto: referencia y desde cuándo
+static uint32_t g_still_ms = 0;
+static float g_step_raw = 0.0f;                // último cambio del peso (fin solo del shot)
+static uint32_t g_wstep_ms = 0;
+static uint16_t g_shot_next_id = 1, g_aero_next_id = 1;   // sin historial en el panel aún: solo RAM
+
+enum ShotPh : uint8_t { SH_IDLE, SH_RUN, SH_SETTLE };
+static ShotPh g_shot = SH_IDLE;
+static bool g_shot_armed = false;              // arranque con la primera gota (en el paso Shot)
+static uint32_t g_shot_start = 0, g_shot_drop = 0, g_shot_settle_until = 0, g_shot_cand = 0;
+static float g_shot_stop_w = 0.0f, g_shot_yield = 0.0f;
+static bool g_shot_auto = false;
+static constexpr uint32_t SHOT_SUSTAIN_MS = 1000, SHOT_END_MS = 4000, SHOT_SETTLE_MS = 3000, SHOT_MAX_MS = 120000;
+
+static float esp_net() { return g_raw - g_tare; }
+static uint32_t esp_still_ms() { return millis() - g_still_ms; }
+
+static void shot_begin(uint32_t at, bool by_button) {
+  chart_clear(); sample_count = 0;
+  t_start_ms = at; t_acc_ms = 0; t_state = T_RUN;
+  g_shot = SH_RUN; g_shot_armed = false; g_shot_cand = 0;
+  g_shot_start = at; g_shot_drop = by_button ? 0 : at; g_shot_auto = false;
+  g_esp_dirty = true;
+  Serial.printf("[SHOT] Inicio (%s).\n", by_button ? "boton" : "primera gota");
+}
+static void shot_end(uint32_t at, bool auto_stop) {
+  if (g_shot != SH_RUN) return;
+  if (t_state == T_RUN) { t_acc_ms = (at > t_start_ms ? at : t_start_ms) - t_start_ms; t_state = T_STOP; }
+  g_shot_auto = auto_stop;
+  g_shot_stop_w = esp_net();
+  g_shot = SH_SETTLE;
+  g_shot_settle_until = millis() + (auto_stop ? 300 : SHOT_SETTLE_MS);
+  g_esp_dirty = true;
+  Serial.printf("[SHOT] Fin %s a %.1f s con %.1f g; mide el goteo.\n", auto_stop ? "solo" : "con boton",
+                t_acc_ms / 1000.0f, g_shot_stop_w);
+}
+static void shot_reset() { g_shot = SH_IDLE; g_shot_armed = false; g_shot_cand = 0; }
+
+class PanelEspHost : public core::EspGuideHost {
+ public:
+  float raw() override { return g_raw; }
+  float net() override { return esp_net(); }
+  float tareOffset() override { return g_tare; }
+  void setTare(float o) override { g_tare = o; g_tare_ms = millis(); g_esp_dirty = true; }
+  uint32_t stableForMs() override { return esp_still_ms(); }
+  uint32_t msSinceTare() override { return millis() - g_tare_ms; }
+  void stepChanged() override { g_esp_dirty = true; }
+  void changed() override { g_esp_dirty = true; }
+  void flash() override { copro_beep(copro::BEEP_STEP); }
+  void activity() override {}
+  void log(const char *line) override { Serial.println(line); }
+  bool persist() override { return !g_sim && !g_msim; }   // con la báscula simulada, los vasos solo en RAM
+  void saveVessel(core::Vessel v, float grams) override {
+    const char *key = v == core::Vessel::Doser ? "v_dos" : v == core::Vessel::Grinder ? "v_mol"
+                    : v == core::Vessel::Cup   ? "v_taza" : "v_tazaA";
+    prefs.begin("espg", false); prefs.putFloat(key, grams); prefs.end();
+  }
+  void saveRetention(const int16_t *ret, uint8_t n) override {
+    int16_t buf[core::ESPG_RET_N] = {0};
+    memcpy(buf, ret, sizeof(int16_t) * n);
+    prefs.begin("espg", false); prefs.putBytes("e_ret", buf, sizeof(buf)); prefs.putUChar("e_retn", n); prefs.end();
+  }
+  void armShot() override {
+    t_state = T_ZERO; t_acc_ms = 0; chart_clear(); sample_count = 0;
+    shot_reset(); g_shot_armed = true;
+  }
+  void disarmShot() override { g_shot_armed = false; g_shot_cand = 0; }
+  void shotClick() override {
+    if (g_shot == SH_IDLE) {
+      // Arranque con algo quieto encima que no es café (la taza sin tarar): se tara antes
+      if (fabsf(esp_net()) >= 3.0f && esp_still_ms() >= 500) {
+        Serial.printf("[SHOT] %.1f g sobre la bascula al arrancar: tara.\n", esp_net());
+        setTare(g_raw);
+      }
+      shot_begin(millis(), true);
+    } else if (g_shot == SH_RUN) {
+      shot_end(millis(), false);
+    }   // midiendo el goteo: se ignora
+  }
+  bool shotIdle() override { return g_shot == SH_IDLE; }
+  void timerReset() override { t_state = T_ZERO; t_acc_ms = 0; }
+  void resetRecording() override { chart_clear(); sample_count = 0; }
+  void timerStartAt(uint32_t s) override { t_start_ms = s; t_acc_ms = 0; t_state = T_RUN; }
+  uint32_t timerStopAt(uint32_t now, uint32_t s) override {
+    if (t_state == T_RUN) { t_acc_ms = now - s; t_state = T_STOP; }
+    return t_acc_ms;
+  }
+  uint32_t timerElapsed(uint32_t now) override { return t_acc_ms + (t_state == T_RUN ? now - t_start_ms : 0); }
+  bool timerRunning() override { return t_state == T_RUN; }
+  uint16_t aeroSave(uint32_t totalMs, uint32_t steepEndMs, float water, float dose) override {
+    Serial.printf("[AERO] Guardada #%u (solo RAM): agua %.1f g, dosis %.1f g, infusion %.0f s, total %.0f s\n",
+                  g_aero_next_id, water, dose, steepEndMs / 1000.0f, totalMs / 1000.0f);
+    return g_aero_next_id++;
+  }
+  void aeroBeverage(uint16_t id, float bev, float water, float) override {
+    Serial.printf("[AERO] #%u: bebida %.1f g (agua %.1f g)\n", id, bev, water);
+  }
+  bool r2Paired() override { return false; }
+};
+static PanelEspHost panelEspHost;
+
+static float esp_sane(float v) { return (isnan(v) || v < 0.0f || v > 2000.0f) ? 0.0f : v; }
+static void esp_load() {
+  espGuide.setHost(&panelEspHost);
+  prefs.begin("espg", true);
+  espGuide.setKnownVessels(esp_sane(prefs.getFloat("v_dos", 0)), esp_sane(prefs.getFloat("v_mol", 0)),
+                           esp_sane(prefs.getFloat("v_taza", 0)), esp_sane(prefs.getFloat("v_tazaA", 0)));
+  int16_t ret[core::ESPG_RET_N] = {0};
+  uint8_t n = 0;
+  if (prefs.getBytesLength("e_ret") == sizeof(ret)) { prefs.getBytes("e_ret", ret, sizeof(ret)); n = prefs.getUChar("e_retn", 0); }
+  prefs.end();
+  espGuide.setRetention(ret, n);
+}
+
+static void esp_sync_recipe() {
+  core::EspRecipe r;
+  r.aero         = cfg.mode == M_AERO;
+  r.dose         = r.aero ? cfg.aero_dose : cfg.esp_dose;
+  r.aeroRatio    = cfg.aero_ratio;
+  r.aeroSteepSec = (uint16_t)cfg.aero_steep_s;
+  r.aeroInverted = cfg.aero_inv >= 0.5f;
+  espGuide.setRecipe(r);
+}
+
+// Peso objetivo: la bebida del shot o el agua de la AeroPress, con la dosis medida si la hay
+static float esp_dose_now() { const float d = espGuide.doseGrams(); return d > 0.1f ? d : mode_dose(); }
+static float esp_target() {
+  return cfg.mode == M_AERO ? espGuide.aeroTargetWaterG() : esp_dose_now() * cfg.esp_ratio;
+}
+
+static const char *esp_step_name(core::EspStep s) {
+  switch (s) {
+    case core::EspStep::Recipe:      return MODE_NAME[cfg.mode];
+    case core::EspStep::DoserCup:    return "DOSIFICADOR";
+    case core::EspStep::Beans:       return "GRANOS";
+    case core::EspStep::GrinderCup:  return "VASO MOLINO";
+    case core::EspStep::Ground:      return "CAFE MOLIDO";   // sin tilde: la tilde sube bajo el marco
+    case core::EspStep::Puck:        return "PUCK";
+    case core::EspStep::Cup:         return "TAZA";
+    case core::EspStep::Shot:        return "SHOT";
+    case core::EspStep::Summary:     return "RESUMEN";
+    case core::EspStep::AeroCup:     return "TU TAZA";
+    case core::EspStep::AeroBrewer:  return "AEROPRESS";
+    case core::EspStep::AeroWater:   return "AGUA";
+    case core::EspStep::AeroSteep:   return "INFUSION";
+    case core::EspStep::AeroPlunge:  return "PRENSADO";
+    case core::EspStep::AeroYield:   return "BEBIDA";
+    case core::EspStep::AeroSummary: return "RESUMEN";
+  }
+  return "";
+}
+
+// Fase de pesar (la lista de pasos tapa la gráfica) o de preparar (la gráfica)
+static bool esp_list_phase(core::EspStep s) {
+  return s == core::EspStep::Recipe || s == core::EspStep::Puck || s == core::EspStep::Summary ||
+         s == core::EspStep::AeroSummary || core::EspGuide::isWeighStep(s);
+}
+
+static const char *esp_notice_text(uint8_t n) {
+  switch (n) {
+    case core::ESPG_NOTICE_COFFEE_KEPT:    return "CAF\xC3\x89 EN EL VASO: NO SE TARA";
+    case core::ESPG_NOTICE_NO_CUP:         return "FALTA LA TAZA";
+    case core::ESPG_NOTICE_REMOVE_DOSER:   return "QUITA EL DOSIFICADOR";
+    case core::ESPG_NOTICE_REMOVE_CUP:     return "QUITA LA TAZA";
+    case core::ESPG_NOTICE_GROUND_IN:      return "CAF\xC3\x89 MOLIDO: NO SE VUELVE";
+    case core::ESPG_NOTICE_NO_GOING_BACK:  return "EL CAF\xC3\x89 YA SALI\xC3\x93: NO SE VUELVE";
+    case core::ESPG_NOTICE_NO_BREWER:      return "FALTA LA AEROPRESS";
+    case core::ESPG_NOTICE_NO_WATER_YET:   return "A\xC3\x9A" "N NO HAY AGUA";
+    case core::ESPG_NOTICE_WATER_IN:       return "YA HAY AGUA: NO SE VUELVE";
+    case core::ESPG_NOTICE_REMOVE_GRINDER: return "QUITA EL VASO DEL MOLINO";
+  }
+  return "";
+}
+static const char *esp_notice_short(uint8_t n) {
+  switch (n) {
+    case core::ESPG_NOTICE_COFFEE_KEPT:  return "NO TARA";
+    case core::ESPG_NOTICE_NO_WATER_YET: return "SIN AGUA";
+    case core::ESPG_NOTICE_NO_CUP:
+    case core::ESPG_NOTICE_NO_BREWER:    return "FALTA";
+    case core::ESPG_NOTICE_REMOVE_DOSER:
+    case core::ESPG_NOTICE_REMOVE_CUP:
+    case core::ESPG_NOTICE_REMOVE_GRINDER: return "QUITA";
+    default:                             return "NO VUELVE";
+  }
+}
+static const char *esp_warn_text(uint8_t w) {
+  switch (w) {
+    case core::ESPG_WARN_OTHER_VESSEL: return "#FFA000 \xC2\xBFOTRO VASO? SIGUE > LO CONFIRMA#";
+    case core::ESPG_WARN_ODD_DOSE:     return "#FFA000 \xC2\xBF" "DOSIS RARA? SIGUE > LA CONFIRMA#";
+    default:                           return "#FFA000 \xC2\xBFOTRA TAZA? SIGUE > LA CONFIRMA#";
+  }
+}
+
+// Lista de pasos (y resumen): g son GUIDE_LINES líneas de GUIDE_LINE_LEN bytes, como en pour_checklist
+static void esp_checklist(char *gbuf) {
+  char (*g)[GUIDE_LINE_LEN] = reinterpret_cast<char (*)[GUIDE_LINE_LEN]>(gbuf);
+  const core::EspGuideState &s = espGuide.state();
+  const core::EspStep st = s.step;
+  const bool aero = cfg.mode == M_AERO, small = cfg.layout != 0;
+  const uint32_t now = millis();
+  char a[12], b[12];
+  for (int i = 0; i < GUIDE_LINES; i++) g[i][0] = 0;
+
+  if (st == core::EspStep::Summary || st == core::EspStep::AeroSummary) {
+    char l0[GUIDE_LINE_LEN], l1[GUIDE_LINE_LEN], l2[GUIDE_LINE_LEN];
+    const float dose = esp_dose_now(), ret = s.beansG - s.groundG;
+    if (s.groundG > 0 && s.beansG > 0) snprintf(l2, sizeof(l2), "DOSIS %.1fG  \xC2\xB7  RETENCI\xC3\x93N %+.1fG", s.groundG, fabsf(ret) < 0.05f ? 0.0f : ret);
+    else snprintf(l2, sizeof(l2), "DOSIS %.1fG%s", dose, espGuide.doseGrams() > 0.1f ? "" : " (RECETA)");
+    if (!aero) {
+      fmt_ms(t_acc_ms, a, sizeof(a));
+      if (s.shotId) snprintf(l0, sizeof(l0), "SHOT N.\xC2\xBA %u  \xC2\xB7  %s  \xC2\xB7  %s", s.shotId, a, g_shot_auto ? "FIN SOLO" : "CORTE");
+      else          snprintf(l0, sizeof(l0), "SHOT SIN GUARDAR");
+      snprintf(l1, sizeof(l1), "BEBIDA %.1fG  1:%.2f  \xC2\xB7  GOTEO %+.1fG", g_shot_yield,
+               dose > 0.1f ? g_shot_yield / dose : 0.0f, g_shot_yield - g_shot_stop_w);
+    } else {
+      fmt_ms(t_acc_ms, a, sizeof(a));
+      if (s.aeroPourId) snprintf(l0, sizeof(l0), "AEROPRESS N.\xC2\xBA %u  \xC2\xB7  TOTAL %s", s.aeroPourId, a);
+      else              snprintf(l0, sizeof(l0), "AEROPRESS SIN GUARDAR");
+      fmt_ms(s.aeroSteepEndMs, a, sizeof(a));
+      fmt_ms(t_acc_ms > s.aeroSteepEndMs ? t_acc_ms - s.aeroSteepEndMs : 0, b, sizeof(b));
+      snprintf(l2, sizeof(l2), "INFUSI\xC3\x93N %s  \xC2\xB7  PRENSADO %s", a, b);   // la dosis ya va en el ratio
+      if (s.aeroYieldMeasured) snprintf(l1, sizeof(l1), "AGUA %.0fG  1:%.1f  \xC2\xB7  BEBIDA %.1fG", s.aeroWaterG,
+                                        dose > 0.1f ? s.aeroWaterG / dose : 0.0f, s.aeroYieldG);
+      else snprintf(l1, sizeof(l1), "AGUA %.0fG  1:%.1f  \xC2\xB7  %s", s.aeroWaterG,
+                    dose > 0.1f ? s.aeroWaterG / dose : 0.0f, cfg.aero_inv >= 0.5f ? "INVERTIDA" : "EST\xC3\x81NDAR");
+    }
+    const char *hint = aero ? "#808080 SIGUE > OTRO CAF\xC3\x89#" : "#808080 SIGUE > OTRO SHOT#";
+    if (small) { snprintf(g[0], GUIDE_LINE_LEN, "%s", l1); snprintf(g[1], GUIDE_LINE_LEN, "%s", hint); }
+    else {
+      snprintf(g[0], GUIDE_LINE_LEN, "#00C853 %s#", l0); snprintf(g[1], GUIDE_LINE_LEN, "%s", l1);
+      snprintf(g[2], GUIDE_LINE_LEN, "%s", l2);          snprintf(g[3], GUIDE_LINE_LEN, "%s", hint);
+    }
+    return;
+  }
+
+  // Lo ya pesado: granos y molido (con la retención) y la taza
+  char done[2][GUIDE_LINE_LEN] = {"", ""};
+  const uint8_t cur = core::EspGuide::stepNumber(st);
+  if (cur > core::EspGuide::stepNumber(core::EspStep::Beans))
+    snprintf(done[0], sizeof(done[0]), s.beansG > 0 ? "GRANOS %.1fG" : "GRANOS --", s.beansG);
+  if (cur > core::EspGuide::stepNumber(core::EspStep::Ground)) {
+    char m[48];
+    if (s.groundG > 0 && s.beansG > 0) snprintf(m, sizeof(m), "    MOLIDO %.1fG (RET %+.1f)", s.groundG, s.beansG - s.groundG);
+    else if (s.groundG > 0)            snprintf(m, sizeof(m), "    MOLIDO %.1fG", s.groundG);
+    else                               snprintf(m, sizeof(m), "    MOLIDO --");
+    strncat(done[0], m, sizeof(done[0]) - strlen(done[0]) - 1);
+  }
+  const core::EspStep cupStep = aero ? core::EspStep::AeroCup : core::EspStep::Cup;
+  if (cur > core::EspGuide::stepNumber(cupStep) && s.cupG > 0) snprintf(done[1], sizeof(done[1]), "TAZA %.1fG", s.cupG);
+
+  // El paso actual y lo que hace SIGUE
+  char now_t[GUIDE_LINE_LEN], hint[GUIDE_LINE_LEN];
+  now_t[0] = hint[0] = 0;
+  float r = 0;
+  const bool has_ret = espGuide.retentionAvg(&r) > 0;
+  switch (st) {
+    case core::EspStep::Recipe:
+      if (aero) {
+        snprintf(now_t, sizeof(now_t), "RECETA %.1fG  1:%.1f  >  %.0fG  \xC2\xB7  %.0f S", cfg.aero_dose, cfg.aero_ratio,
+                 cfg.aero_dose * cfg.aero_ratio, cfg.aero_steep_s);
+        snprintf(hint, sizeof(hint), "%s  \xC2\xB7  SIGUE > PARA EMPEZAR", cfg.aero_inv >= 0.5f ? "INVERTIDA" : "EST\xC3\x81NDAR");
+      } else {
+        snprintf(now_t, sizeof(now_t), "RECETA %.1fG  1:%.1f  >  %.1fG", cfg.esp_dose, cfg.esp_ratio, cfg.esp_dose * cfg.esp_ratio);
+        if (has_ret) snprintf(hint, sizeof(hint), "RETENCI\xC3\x93N %+.1fG  \xC2\xB7  SIGUE > EMPIEZA", r);
+        else         snprintf(hint, sizeof(hint), "SIGUE > PARA EMPEZAR");
+      }
+      break;
+    case core::EspStep::DoserCup:   snprintf(now_t, sizeof(now_t), "> PON EL DOSIFICADOR VAC\xC3\x8DO"); break;
+    case core::EspStep::Beans:      snprintf(now_t, sizeof(now_t), "> ECHA LOS GRANOS: %.1fG", espGuide.beansTargetGrams()); break;
+    case core::EspStep::GrinderCup:
+      snprintf(now_t, sizeof(now_t), s.needsClear ? "> QUITA EL DOSIFICADOR Y PON EL VASO" : "> PON EL VASO DEL MOLINO VAC\xC3\x8DO");
+      break;
+    case core::EspStep::Ground:     snprintf(now_t, sizeof(now_t), "> ECHA EL CAF\xC3\x89 MOLIDO"); break;
+    case core::EspStep::Puck:
+      snprintf(now_t, sizeof(now_t), "> PREPARA EL PUCK Y EL PORTAFILTRO");
+      snprintf(hint, sizeof(hint), "#808080 SIGUE > LA TAZA#");
+      break;
+    case core::EspStep::Cup:        snprintf(now_t, sizeof(now_t), "> PON LA TAZA BAJO EL GRUPO"); break;
+    case core::EspStep::AeroCup:
+      snprintf(now_t, sizeof(now_t), s.needsClear ? "> QUITA EL VASO Y PON TU TAZA" : "> PON TU TAZA VAC\xC3\x8DA");
+      break;
+    case core::EspStep::AeroBrewer:
+      if (cfg.aero_inv >= 0.5f)
+        snprintf(now_t, sizeof(now_t), s.needsClear ? "> QUITA LA TAZA: AEROPRESS INVERTIDA" : "> PON LA AEROPRESS INVERTIDA");
+      else
+        snprintf(now_t, sizeof(now_t), "> PON LA AEROPRESS SOBRE LA TAZA");
+      break;
+    default: break;
+  }
+  if (st != core::EspStep::Recipe) {
+    if (s.notice)       snprintf(hint, sizeof(hint), "#FF1744 %s#", esp_notice_text(s.notice));
+    else if (s.warn)    snprintf(hint, sizeof(hint), "%s", esp_warn_text(s.warn));
+    else if (s.pending) snprintf(hint, sizeof(hint), "#FFA000 GUARDANDO... (PESO QUIETO)#");
+    else if (!hint[0])  snprintf(hint, sizeof(hint), "#808080 SIGUE > GUARDA EL PESO#");
+  }
+  (void)now; (void)b;
+  if (st == core::EspStep::Recipe || small) {
+    snprintf(g[0], GUIDE_LINE_LEN, "%s", now_t);
+    snprintf(g[1], GUIDE_LINE_LEN, "%s", hint);
+  } else {
+    if (done[0][0]) snprintf(g[0], GUIDE_LINE_LEN, "#00C853 %s#", done[0]);
+    if (done[1][0]) snprintf(g[1], GUIDE_LINE_LEN, "#00C853 %s#", done[1]);
+    snprintf(g[2], GUIDE_LINE_LEN, "%s", now_t);
+    snprintf(g[3], GUIDE_LINE_LEN, "%s", hint);
+  }
+}
+
+// Textos del paso: título, lista (al pesar y en el resumen), fila de abajo y botones
+static void esp_refresh() {
+  if (!esp_mode()) return;
+  g_esp_dirty = false;
+  esp_sync_recipe();
+  const core::EspGuideState &s = espGuide.state();
+  const core::EspStep st = s.step;
+  const bool aero = cfg.mode == M_AERO;
+  const uint32_t now = millis();
+  const bool list = esp_list_phase(st);
+  const float target = esp_target(), net = esp_net();
+  char cap[40], tgt[32], a[12];
+  tgt[0] = 0;
+
+  if (st == core::EspStep::Recipe) snprintf(cap, sizeof(cap), "%s", MODE_NAME[cfg.mode]);
+  else if (st == core::EspStep::Summary || st == core::EspStep::AeroSummary)
+    snprintf(cap, sizeof(cap), aero && !s.aeroYieldMeasured ? "AGUA \xC2\xB7 G" : "BEBIDA \xC2\xB7 G");
+  else snprintf(cap, sizeof(cap), "%u/%u %s", core::EspGuide::stepNumber(st), espGuide.stepTotal(), esp_step_name(st));
+  set_text(cap_w, pc_cap, sizeof(pc_cap), cap);
+  set_text(cap_t, pc_capt, sizeof(pc_capt), (st == core::EspStep::Summary || st == core::EspStep::AeroSummary) ? "TOTAL" : "TIEMPO");
+
+  if (list) {
+    if (hist_n > 0 && t_state != T_RUN) chart_clear();   // la curva (tapada) no asoma bajo la lista
+    static char g[GUIDE_LINES][GUIDE_LINE_LEN];
+    esp_checklist(g[0]);
+    guide_set(g[0]);
+    show_obj(lbl_guide, true);
+    show_obj(lbl_dbg, false);
+  } else {
+    show_obj(lbl_guide, false);
+    show_obj(lbl_dbg, cfg.debug);
+  }
+
+  // Fila de abajo
+  switch (st) {
+    case core::EspStep::Recipe:
+    case core::EspStep::Puck:
+    case core::EspStep::Cup:
+      snprintf(tgt, sizeof(tgt), "OBJ %.*f", target >= 100 ? 0 : 1, target); break;
+    case core::EspStep::Beans:
+      snprintf(tgt, sizeof(tgt), "OBJ %.1f", espGuide.beansTargetGrams()); break;
+    case core::EspStep::Shot:
+      if (g_shot == SH_SETTLE) snprintf(tgt, sizeof(tgt), "GOTEO");
+      else if (g_shot == SH_RUN && target - net > 0.5f) snprintf(tgt, sizeof(tgt), "FALTA %.1f", target - net);
+      else snprintf(tgt, sizeof(tgt), "OBJ %.1f", target);
+      break;
+    case core::EspStep::AeroWater:
+      if (s.aeroStartMs && target - net > 0.5f) snprintf(tgt, sizeof(tgt), "FALTA %.0f", target - net);
+      else snprintf(tgt, sizeof(tgt), "AGUA %.0fG", target);
+      break;
+    case core::EspStep::AeroSteep: {
+      const uint32_t el = espGuide.aeroElapsedMs(now), goal = (uint32_t)cfg.aero_steep_s * 1000;
+      if (el < goal) { fmt_ms(goal - el + 999, a, sizeof(a)); snprintf(tgt, sizeof(tgt), "INF %s", a); }
+      else snprintf(tgt, sizeof(tgt), "\xC2\xA1" "PRENSA!");
+      break;
+    }
+    case core::EspStep::AeroPlunge: snprintf(tgt, sizeof(tgt), "DESPACIO"); break;
+    case core::EspStep::AeroYield:
+      if (s.aeroYieldMeasured) snprintf(tgt, sizeof(tgt), "BEBIDA %.0f", s.aeroYieldG);
+      else snprintf(tgt, sizeof(tgt), cfg.aero_inv >= 0.5f ? "TAZA SOLA" : "SACA AERO");
+      break;
+    case core::EspStep::Summary:
+    case core::EspStep::AeroSummary:   // el ratio ya está arriba: aquí, la dosis
+      snprintf(tgt, sizeof(tgt), "DOSIS %.1f", esp_dose_now());
+      break;
+    default: break;
+  }
+  uint32_t tcol = C_WHITE;
+  if (!list && s.notice) { snprintf(tgt, sizeof(tgt), "%s", esp_notice_short(s.notice)); tcol = C_RED; }
+  set_text(lbl_tgt, cache_tgt, sizeof(cache_tgt), tgt);
+  if (pc_tgt_col != tcol) { pc_tgt_col = tcol; lv_obj_set_style_text_color(lbl_tgt, lv_color_hex(tcol), 0); }
+
+  // Botones
+  const char *next = "SIGUE >";
+  switch (st) {
+    case core::EspStep::Puck:       next = "TAZA >"; break;
+    case core::EspStep::Shot:       next = g_shot == SH_IDLE ? "INICIO" : g_shot == SH_RUN ? "PARAR" : "GOTEO"; break;
+    case core::EspStep::AeroWater:  next = "LISTO >"; break;
+    case core::EspStep::AeroSteep:  next = "SIGUE >"; break;
+    case core::EspStep::AeroPlunge: next = "FIN >"; break;
+    case core::EspStep::AeroYield:  next = "LISTO >"; break;
+    case core::EspStep::Summary:
+    case core::EspStep::AeroSummary: next = "OTRO >"; break;
+    default: break;
+  }
+  set_text(lbl_timer_btn, pc_next, sizeof(pc_next), next);
+  set_text(lbl_btn0, pc_b0, sizeof(pc_b0), "TARA");
+  set_text(lbl_btn2, pc_b2, sizeof(pc_b2), st == core::EspStep::Recipe ? "RECETA" : "ATR\xC3\x81S");
+}
+
+// Una muestra de la Dot en espresso o AeroPress
+static void on_sample_esp(float w, float flow) {
+  const uint32_t now = millis();
+  cur_w = w; cur_flow = flow; have_weight = true;
+  g_raw = w;
+  if (fabsf(w - g_still_raw) > 0.3f) { g_still_raw = w; g_still_ms = now; }
+  if (fabsf(w - g_step_raw) >= 0.2f) { g_step_raw = w; g_wstep_ms = now; }
+  const core::EspGuideState &s = espGuide.state();
+  const core::EspStep st = s.step;
+  const bool aero = cfg.mode == M_AERO;
+  const float net = esp_net(), target = esp_target(), dose = esp_dose_now();
+  char buf[32];
+
+  float shown = net;
+  if (st == core::EspStep::Summary) shown = g_shot_yield;
+  else if (st == core::EspStep::AeroSummary) shown = s.aeroYieldMeasured ? s.aeroYieldG : s.aeroWaterG;
+  else if (st == core::EspStep::AeroYield) shown = s.aeroYieldMeasured ? s.aeroYieldG : g_raw - s.aeroCupRaw;
+  if (shown <= -1000)           snprintf(buf, sizeof(buf), "-999");
+  else if (fabsf(shown) >= 100) snprintf(buf, sizeof(buf), "%.0f", shown);
+  else                          snprintf(buf, sizeof(buf), "%.1f", shown);
+  seg_set(&seg_w, buf);
+  const bool brewing = st == core::EspStep::Shot || st == core::EspStep::AeroWater || st == core::EspStep::AeroSteep ||
+                       st == core::EspStep::AeroPlunge;
+  const bool summary = st == core::EspStep::Summary || st == core::EspStep::AeroSummary;
+  if ((brewing || summary) && dose > 0.1f) snprintf(buf, sizeof(buf), "%.1f", fmaxf(0, summary ? shown : net) / dose);
+  else                                     snprintf(buf, sizeof(buf), "-.-");
+  seg_set(&seg_r, buf);
+  static uint8_t slow = 0;
+  if (++slow >= 3) { slow = 0; snprintf(buf, sizeof(buf), "%.1f G/S", flow); set_text(lbl_flow, cache_f, sizeof(cache_f), buf); }
+
+  // Marco: rojo con un aviso; en el shot y en el agua, ámbar cerca del objetivo, verde al llegar, rojo pasado
+  uint32_t col = C_BLACK;
+  if (s.notice) col = C_RED;
+  else if (st == core::EspStep::Shot && g_shot == SH_RUN) {
+    const float pred = net + fmaxf(0, flow) * 0.5f;   // 0,5 s de caudal: lo que cae tras cortar
+    if (net > target + 0.5f)        col = C_RED;
+    else if (pred >= target - 0.5f) col = C_GREEN;
+    else if (pred >= target - 4.0f) col = C_AMBER;
+  } else if (st == core::EspStep::AeroWater && s.aeroStartMs) {
+    if (net > target + 5.0f)        col = C_RED;
+    else if (net >= target - 1.0f)  col = C_GREEN;
+    else if (net >= target - 10.0f) col = C_AMBER;
+  } else if (st == core::EspStep::AeroSteep && s.aeroSteepAlerted) {
+    col = C_GREEN;
+  }
+  set_alert(col);
+
+  // Gráfica: 5 Hz mientras corre el cronómetro
+  if (t_state == T_RUN) {
+    sample_count++;
+    if (sample_count % (2 * decim) == 0) {
+      const float wmax = fmaxf(10.0f, target * 1.25f), fmax = aero ? 12.0f : 5.0f;
+      chart_add(-1, (int16_t)(fminf(fmaxf(flow, 0) / fmax, 1) * 1000), (int16_t)(fminf(fmaxf(net, 0) / wmax, 1) * 1000));
+    }
+  }
+  if (g_esp_dirty) esp_refresh();
+}
+
+// El shot: arranque con la primera gota sostenida, fin solo y goteo (cada 10 ms, desde data_cb)
+static void shot_service(uint32_t now) {
+  if (cfg.mode != M_ESP) return;
+  const float w = esp_net();
+  if (g_shot == SH_IDLE) {
+    if (!g_shot_armed || espGuide.state().step != core::EspStep::Shot || now - g_tare_ms < 250) return;
+    if (fabsf(w) >= 4.0f) {   // tanto peso de golpe no es café: la taza puesta tras tarar, el portafiltro
+      g_shot_cand = 0;
+      if (esp_still_ms() >= 700) {
+        Serial.printf("[SHOT] %.1f g de golpe: es un objeto, no cafe. Tara y sigue armado.\n", w);
+        panelEspHost.setTare(g_raw);
+      }
+    } else if (w >= 0.3f && cur_flow >= 0.2f && (int32_t)(g_wstep_ms - g_tare_ms) > 0) {
+      if (!g_shot_cand) g_shot_cand = now;
+      else if (now - g_shot_cand >= SHOT_SUSTAIN_MS && w >= 0.8f) shot_begin(g_shot_cand, false);
+    } else if (w < 0.2f || (g_shot_cand && now - g_wstep_ms >= 1500)) {
+      g_shot_cand = 0;   // una gota suelta
+    }
+    return;
+  }
+  if (g_shot == SH_RUN) {
+    if (!g_shot_drop && w >= 0.3f) { g_shot_drop = now; Serial.printf("[SHOT] Primera gota a %.1f s.\n", (now - g_shot_start) / 1000.0f); }
+    if (g_shot_drop && w >= 3.0f && (int32_t)(g_wstep_ms - g_shot_drop) > 0 && now - g_wstep_ms >= SHOT_END_MS)
+      shot_end(g_wstep_ms, true);
+    else if (now - g_shot_start >= SHOT_MAX_MS)
+      shot_end(now, false);
+    return;
+  }
+  if ((int32_t)(now - g_shot_settle_until) >= 0) {   // goteo medido: guardar
+    g_shot_yield = w;
+    const bool saved = t_acc_ms >= 3000;   // menos de 3 s: un arranque sin querer
+    const uint16_t id = saved ? g_shot_next_id++ : 0;
+    if (saved) Serial.printf("[SHOT] Guardado #%u (solo RAM): %.1f g en %.1f s, goteo %+.1f g\n", id, w,
+                             t_acc_ms / 1000.0f, w - g_shot_stop_w);
+    g_shot = SH_IDLE;
+    esp_sync_recipe();
+    espGuide.onShotStored(saved, id, now);
+    if (!saved) { t_state = T_ZERO; t_acc_ms = 0; }
+    g_esp_dirty = true;
+  }
+}
+
+// Botones y encoder de la guía
+static void esp_next() {
+  esp_sync_recipe();
+  if (espGuide.state().step == core::EspStep::Shot) espGuide.click(millis());   // INICIO / PARAR
+  else espGuide.rotate(1, millis());
+  esp_refresh();
+}
+static void esp_back() { esp_sync_recipe(); espGuide.rotate(-1, millis()); esp_refresh(); }
+static void esp_tare() {   // botón TARA: tara del paso; en la receta, tara; en el shot parado, tara y armado
+  esp_sync_recipe();
+  const core::EspStep st = espGuide.state().step;
+  if (st == core::EspStep::Recipe) panelEspHost.setTare(g_raw);
+  else if (st == core::EspStep::Shot) { if (g_shot == SH_IDLE) espGuide.doubleClick(millis()); }
+  else espGuide.click(millis());
+  esp_refresh();
+}
+static void esp_knob_click() { esp_sync_recipe(); espGuide.click(millis()); esp_refresh(); }   // en el shot, arranca / corta
+static void esp_knob_double() {
+  esp_sync_recipe();
+  if (espGuide.state().step == core::EspStep::Shot && g_shot != SH_IDLE) return;
+  espGuide.doubleClick(millis());
+  esp_refresh();
+}
+
 // ================================================================ textos de la pantalla principal
 static void update_captions() {
   if (cfg.mode == M_POUR) {   // pour-over guiado: el título es el paso
@@ -758,6 +1318,13 @@ static void update_captions() {
     lv_label_set_text(cap_r, "RATIO 1:");
 
     pour_refresh();
+    return;
+  }
+  if (esp_mode()) {           // espresso o AeroPress guiados: igual
+    pour_cache_reset();
+    lv_label_set_text(cap_r, "RATIO 1:");
+    g_esp_dirty = true;
+    esp_refresh();
     return;
   }
   lv_obj_add_flag(lbl_guide, LV_OBJ_FLAG_HIDDEN);
@@ -805,6 +1372,7 @@ static void update_status() {
 // ================================================================ datos: una muestra nueva
 static void on_sample(float w, float flow) {
   if (cfg.mode == M_POUR) { on_sample_pour(w, flow); return; }   // pour-over guiado
+  if (esp_mode()) { on_sample_esp(w, flow); return; }            // espresso o AeroPress guiados
   cur_w = w; cur_flow = flow; have_weight = true;
   char buf[32];
 
@@ -958,15 +1526,22 @@ static void data_cb(lv_timer_t *) {
   if (cfg.mode == M_POUR) {          // la guía: guardar al quedarse quieto el peso, avisos, yield
     pour_sync_recipe();
     pourGuide.service(millis());
+  } else if (esp_mode()) {           // la guía de espresso / AeroPress y el shot
+    esp_sync_recipe();
+    espGuide.service(millis());
+    shot_service(millis());
   }
   if (millis() - slow_ms > 250) {
     slow_ms = millis();
     if (cfg.mode == M_POUR) pour_refresh();   // el cronómetro del bloom, los avisos que caducan
+    else if (esp_mode())    esp_refresh();    // la cuenta atrás de la infusión, los avisos que caducan
     else                    update_target_label();
     update_status();
     temp_refresh();
   } else if (cfg.mode == M_POUR && g_pour_dirty) {
     pour_refresh();
+  } else if (esp_mode() && g_esp_dirty) {
+    esp_refresh();
   }
 }
 
@@ -1018,6 +1593,10 @@ static void apply_layout() {
   lv_obj_set_pos(lbl_guide, CV_X + 2, cfg.layout ? CV_Y_B + 70 : CV_Y_A + 2);
   lv_obj_set_size(lbl_guide, CV_W - 4, cfg.layout ? cv_h - 72 : cv_h - 4);
   for (int i = 2; i < GUIDE_LINES; i++) show_obj(guide_ln[i], !cfg.layout);   // el diseño B solo tiene sitio para 2 líneas
+  {   // en el diseño B, las 2 líneas algo más juntas: la cola de la Q o del paréntesis asomaba bajo la lista
+    const lv_coord_t lh = lv_font_get_line_height(&font_bebas_56);
+    for (int i = 0; i < GUIDE_LINES; i++) lv_obj_set_pos(guide_ln[i], 16, cfg.layout ? 4 + i * (lh - 6) : 8 + i * lh);
+  }
   if (cfg.debug) lv_obj_clear_flag(lbl_dbg, LV_OBJ_FLAG_HIDDEN);
   else           lv_obj_add_flag(lbl_dbg, LV_OBJ_FLAG_HIDDEN);
   lv_obj_update_layout(scr_main);
@@ -1082,6 +1661,13 @@ static void main_action(intptr_t id) {
     else { extern void build_recipe(); build_recipe(); go(scr_recipe); }
     return;
   }
+  if (esp_mode() && id <= 2) {               // espresso o AeroPress guiados
+    if (id == 0) esp_tare();
+    else if (id == 1) esp_next();
+    else if (espGuide.state().step != core::EspStep::Recipe) esp_back();
+    else { extern void build_recipe(); build_recipe(); go(scr_recipe); }
+    return;
+  }
   switch (id) {
     case 0:                                   // TARA
       if (!g_sim) bridge_tare();
@@ -1130,6 +1716,14 @@ static void copro_apply(const copro::KnobEvents ev[2]) {
     for (int i = 0; i < ac.turn && i < 10; i++) pour_next();
     for (int i = 0; i > ac.turn && i > -10; i--) pour_back();
     if (ac.click) { main_action(0); copro_beep(copro::BEEP_CLICK); }
+    return;
+  }
+  if (esp_mode()) {   // como el OLED: girar avanza o vuelve; clic tara (en el shot, arranca / corta); 2 clics
+    for (int i = 0; i < ac.turn && i < 10; i++) { esp_sync_recipe(); espGuide.rotate(1, millis()); }
+    for (int i = 0; i > ac.turn && i > -10; i--) { esp_sync_recipe(); espGuide.rotate(-1, millis()); }
+    if (ac.turn) esp_refresh();
+    if (ac.click) { esp_knob_click(); copro_beep(copro::BEEP_CLICK); }
+    if (ac.dbl) esp_knob_double();
     return;
   }
   if (ac.click) { main_action(0); copro_beep(copro::BEEP_CLICK); }
@@ -1238,20 +1832,25 @@ static void build_main() {
 }
 
 // ================================================================ menu de modos
-static lv_obj_t *menu_btn[4];
+// Botones del menú: 0 espresso, 1 pour over, 2 AeroPress, 3 Wendougee, 4 ajustes (en ese orden en pantalla)
+static lv_obj_t *menu_btn[5];
+static const uint8_t MENU_OF_MODE[N_MODES] = {0, 1, 3, 2};   // modo -> botón
+static const uint8_t MODE_OF_MENU[N_MODES] = {M_ESP, M_POUR, M_AERO, M_WEN};
 static void set_mode(uint8_t m) {
   if (cfg.mode != m) { cfg.mode = m; cfg_dirty = true; cfg_save(); }
   bridge_set_enabled(cfg.mode == M_WEN);
-  pourGuide.reset();                 // la guía vuelve a la receta (sin tocar la tara)
+  pourGuide.reset();                 // las guías vuelven a la receta (sin tocar la tara)
+  espGuide.reset();
+  shot_reset();
   g_tare_confirm_ms = 0;
-  update_captions();
   timer_reset();
-  for (int i = 0; i < 3; i++) btn_on(menu_btn[i], i == cfg.mode);
+  update_captions();
+  for (int i = 0; i < N_MODES; i++) btn_on(menu_btn[MENU_OF_MODE[i]], i == cfg.mode);
   Serial.printf("[UI] modo %s (puente %s)\n", MODE_NAME[cfg.mode], cfg.mode == M_WEN ? "activo" : "apagado");
 }
 static void menu_cb(lv_event_t *e) {
   intptr_t id = (intptr_t)lv_event_get_user_data(e);
-  if (id <= 2) { set_mode((uint8_t)id); go(scr_main); }
+  if (id < N_MODES) { set_mode(MODE_OF_MENU[id]); go(scr_main); }
   else go(scr_settings);
 }
 static void back_main_cb(lv_event_t *) { cfg_save(); go(scr_main); }
@@ -1259,11 +1858,13 @@ static void back_main_cb(lv_event_t *) { cfg_save(); go(scr_main); }
 static void build_menu() {
   scr_menu = mk_screen();
   mk_header(scr_menu, "MEN\xC3\x9A", back_main_cb);
-  menu_btn[0] = mk_btn(scr_menu, 30, 140, 470, 200, &font_bebas_96, "ESPRESSO", menu_cb, 0);
-  menu_btn[1] = mk_btn(scr_menu, 524, 140, 470, 200, &font_bebas_96, "POUR OVER", menu_cb, 1);
-  menu_btn[2] = mk_btn(scr_menu, 30, 370, 470, 200, &font_bebas_96, "WENDOUGEE", menu_cb, 2);
-  menu_btn[3] = mk_btn(scr_menu, 524, 370, 470, 200, &font_bebas_96, "AJUSTES", menu_cb, 3);
-  for (int i = 0; i < 3; i++) btn_on(menu_btn[i], i == cfg.mode);
+  // 3 filas de 2: los modos guiados arriba, Wendougee y ajustes abajo
+  menu_btn[0] = mk_btn(scr_menu, 30, 124, 470, 140, &font_bebas_96, "ESPRESSO", menu_cb, 0);
+  menu_btn[1] = mk_btn(scr_menu, 524, 124, 470, 140, &font_bebas_96, "POUR OVER", menu_cb, 1);
+  menu_btn[2] = mk_btn(scr_menu, 30, 280, 470, 140, &font_bebas_96, "AEROPRESS", menu_cb, 2);
+  menu_btn[3] = mk_btn(scr_menu, 524, 280, 470, 140, &font_bebas_96, "WENDOUGEE", menu_cb, 3);
+  menu_btn[4] = mk_btn(scr_menu, 30, 436, 470, 140, &font_bebas_96, "AJUSTES", menu_cb, 4);
+  for (int i = 0; i < N_MODES; i++) btn_on(menu_btn[MENU_OF_MODE[i]], i == cfg.mode);
 }
 
 // ================================================================ receta (por modo)
@@ -1275,10 +1876,14 @@ static lv_obj_t *field_lbl[4], *recipe_sum;
 static void recipe_refresh() {
   char b[48];
   for (int i = 0; i < n_fields; i++) {
-    snprintf(b, sizeof(b), "%.*f", fields[i].dec, *fields[i].val);
+    if (fields[i].dec < 0) snprintf(b, sizeof(b), "%s", *fields[i].val >= 0.5f ? "S\xC3\x8D" : "NO");   // sí / no
+    else                   snprintf(b, sizeof(b), "%.*f", fields[i].dec, *fields[i].val);
     lv_label_set_text(field_lbl[i], b);
   }
-  if (cfg.mode == M_POUR)
+  if (cfg.mode == M_AERO)
+    snprintf(b, sizeof(b), "AGUA %.0f G  \xC2\xB7  INFUSI\xC3\x93N %.0f S  \xC2\xB7  %s", mode_target(), cfg.aero_steep_s,
+             cfg.aero_inv >= 0.5f ? "INVERTIDA" : "EST\xC3\x81NDAR");
+  else if (cfg.mode == M_POUR)
     snprintf(b, sizeof(b), "AGUA TOTAL %.0f G  \xC2\xB7  BLOOM %.0f G / %.0f S",
              mode_target(), cfg.pour_bloom_g, cfg.pour_bloom_s);
   else
@@ -1309,6 +1914,11 @@ void build_recipe() {
     fields[n_fields++] = {"RATIO 1:", &cfg.pour_ratio, 0.1f, 1, 10, 20, 1};
     fields[n_fields++] = {"BLOOM G", &cfg.pour_bloom_g, 1, 10, 0, 150, 0};
     fields[n_fields++] = {"BLOOM S", &cfg.pour_bloom_s, 1, 5, 0, 120, 0};
+  } else if (cfg.mode == M_AERO) {
+    fields[n_fields++] = {"DOSIS G", &cfg.aero_dose, 0.5f, 1, 5, 30, 1};
+    fields[n_fields++] = {"RATIO 1:", &cfg.aero_ratio, 0.5f, 1, 5, 20, 1};
+    fields[n_fields++] = {"INFUSI\xC3\x93N S", &cfg.aero_steep_s, 5, 30, 10, 600, 0};
+    fields[n_fields++] = {"INVERTIDA", &cfg.aero_inv, 1, 1, 0, 1, -1};   // -1: sí / no
   } else {
     fields[n_fields++] = {"DOSIS G", &cfg.wen_dose, 0.1f, 1, 5, 30, 1};
     fields[n_fields++] = {"RATIO 1:", &cfg.wen_ratio, 0.1f, 0.5f, 1, 4, 1};
@@ -1765,7 +2375,7 @@ static void check_all() {
   char t[SEG_MAX + 1];
   // Pantalla principal: los dos disenos, cada modo, textos del peor caso
   for (uint8_t lay = 0; lay < 2; lay++)
-    for (uint8_t m = 0; m < 3; m++) {
+    for (uint8_t m = 0; m < N_MODES; m++) {
       cfg.layout = lay; cfg.mode = m; cfg.debug = 1;
       update_captions(); apply_layout(); update_status();
       lv_obj_clear_flag(lbl_app, LV_OBJ_FLAG_HIDDEN);
@@ -1773,6 +2383,7 @@ static void check_all() {
       lv_label_set_text(lbl_flow, "-12.5 G/S");
       lv_label_set_text(lbl_temp, "100.0\xC2\xB0" "C");
       lv_label_set_text(lbl_tgt, m == M_POUR ? "BLOOM 150G" : "OBJ 99.9");
+      if (m == M_ESP || m == M_AERO) lv_obj_add_flag(lbl_dbg, LV_OBJ_FLAG_HIDDEN);   // en la receta, la lista la tapa
       if (m == M_POUR) {   // pour-over guiado: el paso más largo y la lista de pasos del peor caso
         lv_label_set_text(cap_w, "5/10 CAFE MOLIDO");
         lv_obj_add_flag(lbl_dbg, LV_OBJ_FLAG_HIDDEN);   // al pesar, la lista tapa la línea de depuración
@@ -1811,13 +2422,50 @@ static void check_all() {
         lv_label_set_text(lbl_btn0, "TARA");
         lv_label_set_text(lbl_btn2, "RECETA");
       }
+      if (m == M_ESP || m == M_AERO) {   // espresso / AeroPress guiados: las líneas y textos más largos
+        lv_label_set_text(cap_w, m == M_ESP ? "4/8 CAFE MOLIDO" : "3/11 VASO MOLINO");
+        lv_obj_add_flag(lbl_dbg, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(lbl_guide, LV_OBJ_FLAG_HIDDEN);
+        static const char *const lines[] = {
+            "#00C853 GRANOS 99.9G    MOLIDO 99.9G (RET -9.9)#",
+            "> QUITA EL DOSIFICADOR Y PON EL VASO",
+            "> PREPARA EL PUCK Y EL PORTAFILTRO",
+            "> QUITA LA TAZA: AEROPRESS INVERTIDA",
+            "RECETA 30.0G  1:20.0  >  600G  \xC2\xB7  600 S",
+            "RETENCI\xC3\x93N -9.9G  \xC2\xB7  SIGUE > EMPIEZA",
+            "#FF1744 EL CAF\xC3\x89 YA SALI\xC3\x93: NO SE VUELVE#",
+            "#FFA000 \xC2\xBF" "DOSIS RARA? SIGUE > LA CONFIRMA#",
+            "#00C853 AEROPRESS N.\xC2\xBA 999  \xC2\xB7  TOTAL 59:59#", "INFUSI\xC3\x93N 59:59  \xC2\xB7  PRENSADO 59:59",
+            "#00C853 SHOT N.\xC2\xBA 999  \xC2\xB7  59:59  \xC2\xB7  FIN SOLO#",
+            "AGUA 600G  1:20.0  \xC2\xB7  BEBIDA 599.9G",
+            "BEBIDA 99.9G  1:9.99  \xC2\xB7  GOTEO -9.9G",
+            "DOSIS 30.0G  \xC2\xB7  RETENCI\xC3\x93N -9.9G"};
+        for (const char *l : lines) {
+          static char gg[GUIDE_LINES][GUIDE_LINE_LEN];
+          for (int i = 0; i < GUIDE_LINES; i++) snprintf(gg[i], GUIDE_LINE_LEN, "%s", l);
+          guide_set(gg[0]);
+          char nm[16]; snprintf(nm, sizeof(nm), "MAIN %c/%s", lay ? 'B' : 'A', MODE_NAME[m]);
+          chk_screen(scr_main, nm);
+        }
+        lv_obj_add_flag(lbl_guide, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(lbl_dbg, LV_OBJ_FLAG_HIDDEN);
+        for (const char *g : {"FALTA 99.9", "FALTA 600", "AGUA 600G", "INF 10:00", "\xC2\xA1PRENSA!", "DESPACIO",
+                              "BEBIDA 600", "TAZA SOLA", "SACA AERO", "GOTEO", "SIN AGUA", "NO VUELVE", "DOSIS 30.0"}) {
+          lv_label_set_text(lbl_tgt, g); chk_screen(scr_main, "MAIN tgt");
+        }
+        for (const char *bt : {"INICIO", "PARAR", "GOTEO", "TAZA >", "FIN >", "LISTO >", "OTRO >"}) {
+          lv_label_set_text(lbl_timer_btn, bt); chk_screen(scr_main, "MAIN botones");
+        }
+        lv_label_set_text(cap_w, "BEBIDA \xC2\xB7 G"); chk_screen(scr_main, "MAIN titulo");
+      }
     }
   chk_screen(scr_menu, "MENU");
   // Recetas con los valores maximos
-  for (uint8_t m = 0; m < 3; m++) {
+  for (uint8_t m = 0; m < N_MODES; m++) {
     cfg.mode = m;
     cfg.esp_dose = cfg.wen_dose = 30; cfg.esp_ratio = cfg.wen_ratio = 4;
     cfg.pour_dose = 60; cfg.pour_ratio = 20; cfg.pour_bloom_g = 150; cfg.pour_bloom_s = 120;
+    cfg.aero_dose = 30; cfg.aero_ratio = 20; cfg.aero_steep_s = 600; cfg.aero_inv = 1;
     build_recipe();
     char nm[16]; snprintf(nm, sizeof(nm), "RECETA %s", MODE_NAME[m]);
     chk_screen(scr_recipe, nm);
@@ -1875,6 +2523,7 @@ void setup() {
   delay(100);
   Serial.println("\n[UI] Timemore Dot Panel v" FW_VERSION " arrancando");
   pourGuide.setHost(&panelPourHost);   // pour-over guiado del núcleo
+  esp_load();                          // espresso y AeroPress guiados: vasos y retención de la NVS
   cfg_load();
   Serial.printf("[CFG] modo %s, brillo %u, dise\xC3\xB1o %c\n", MODE_NAME[cfg.mode], cfg.bright,
                 cfg.layout ? 'B' : 'A');
@@ -2004,13 +2653,28 @@ void loop() {
       }
     }
     else if (c == '>' || c == '<' || c == '.') {      // botones de la guía simulados: SIGUE, ATRÁS, TARA
-      if (cfg.mode == M_POUR && lvgl_port_lock(200)) {
-        if (c == '>') pour_next(); else if (c == '<') pour_back(); else pour_tare();
+      if ((cfg.mode == M_POUR || esp_mode()) && lvgl_port_lock(200)) {
+        if (cfg.mode == M_POUR) { if (c == '>') pour_next(); else if (c == '<') pour_back(); else pour_tare(); }
+        else                    { if (c == '>') esp_next();  else if (c == '<') esp_back();  else esp_tare(); }
         lvgl_port_unlock();
       }
     }
+    else if (c == ':' || c == ';') {                  // encoder simulado en espresso / AeroPress: clic y 2 clics
+      if (esp_mode() && lvgl_port_lock(200)) {
+        if (c == ':') esp_knob_click(); else esp_knob_double();
+        lvgl_port_unlock();
+      }
+    }
+    else if (c == '?') {                               // vasos recordados y retención (para simular sin avisos)
+      float r = 0;
+      const uint8_t n = espGuide.retentionAvg(&r);
+      const core::EspGuideState &st = espGuide.state();
+      Serial.printf("[ESPG] Vasos: dosificador %.1f g, molino %.1f g, taza %.1f g, taza AeroPress %.1f g | "
+                    "retencion media %+.1f g (%u cafes)\n", st.knownDoser, st.knownGrinder, st.knownCup,
+                    st.knownCupA, n ? r : 0.0f, n);
+    }
     else if (c == 'M') {                               // cambiar de modo (pruebas)
-      if (lvgl_port_lock(100)) { set_mode((cfg.mode + 1) % 3); lvgl_port_unlock(); }
+      if (lvgl_port_lock(100)) { set_mode((cfg.mode + 1) % N_MODES); lvgl_port_unlock(); }
     }
     else if (c == 'n') {                               // recorrer las pantallas (pruebas)
       static int k = 0;
