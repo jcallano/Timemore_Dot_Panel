@@ -26,14 +26,31 @@ El panel y el OLED llevan una copia del núcleo en `firmware/*/src/core`, que se
 
 La lista de materiales y las conexiones están en [`SPEC.md`](SPEC.md) (sección 2).
 
+## Documentación
+
+| Documento | Para qué |
+| :--- | :--- |
+| [`MANUAL.md`](MANUAL.md) | **Manual de uso**, con capturas: controles, pantalla, modos guiados, recetas y ajustes |
+| [`docs/TECNICO.md`](docs/TECNICO.md) | Montaje, conexiones, compilación, arquitectura y consolas serie |
+| [`SPEC.md`](SPEC.md) | Especificación, fases y decisiones tomadas |
+
+<table>
+<tr>
+<td><img src="docs/img/pantallas/e06_shot.png" width="260" alt="Shot de espresso en marcha"></td>
+<td><img src="docs/img/pantallas/p05_resumen.png" width="260" alt="Resumen de un pour-over"></td>
+<td><img src="docs/img/pantallas/a03_infusion.png" width="260" alt="AeroPress en infusión"></td>
+</tr>
+</table>
+
 ## Contenido
 
 | Carpeta | Qué hay |
 | :--- | :--- |
 | [`firmware/dot_panel`](firmware/dot_panel/README.md) | Firmware de la pantalla de 7" (LVGL 8.4) |
 | `firmware/copro` | Firmware del coprocesador |
+| `firmware/lv_conf.h` | Configuración de LVGL con la que se compila (ver [`docs/TECNICO.md`](docs/TECNICO.md) 2.2) |
 | [`hardware/caja`](hardware/caja/README.md) | Caja para imprimir en 3D: generador de FreeCAD, STL, renders y perfiles de Creality Print |
-| [`docs`](docs) | Protocolo I2C entre las dos placas, actualización por BLE y cola BLE de la Dot |
+| [`docs`](docs) | Documentación técnica, protocolo I2C entre las dos placas, actualización por BLE, cola BLE de la Dot y capturas de pantalla |
 | `tools` | Scripts de apoyo: sincronizar el núcleo, volcar la pantalla y simular una cafetera |
 
 ## In English

@@ -728,8 +728,11 @@ static void on_sample_pour(float w, float flow) {
   const bool brewing = s.step == core::GuideStep::Bloom || s.step == core::GuideStep::Brew ||
                        s.step == core::GuideStep::Drawdown;
   const float dose = pourGuide.doseGrams();
-  if (brewing && dose > 0.1f) snprintf(buf, sizeof(buf), "%.1f", fmaxf(0, net) / dose);
-  else                        snprintf(buf, sizeof(buf), "-.-");
+  // Al acabar, la ratio de la receta (agua vertida / café), la que se compara con la de la receta
+  const bool done = s.step == core::GuideStep::Yield || s.step == core::GuideStep::Summary;
+  if (brewing && dose > 0.1f)   snprintf(buf, sizeof(buf), "%.1f", fmaxf(0, net) / dose);
+  else if (done && dose > 0.1f) snprintf(buf, sizeof(buf), "%.1f", fmaxf(0, pourGuide.waterGrams()) / dose);
+  else                          snprintf(buf, sizeof(buf), "-.-");
   seg_set(&seg_r, buf);
   static uint8_t slow = 0;
   if (++slow >= 3 && s.step != core::GuideStep::Summary) {   // en el resumen esa fila es del bloom
@@ -1356,9 +1359,9 @@ static void update_target_label() {
 // Estado de la Dot y de la Wendougee (texto con color)
 static void update_status() {
   uint32_t dc = bridge_scale_connected() ? C_GREEN : bridge_scale_released() ? C_RED : C_AMBER;
-  if (g_sim) dc = C_CYAN;
+  if (g_sim || g_msim) dc = C_CYAN;   // datos simulados (S o la báscula a mano)
   if (dc != cur_dot_col) { cur_dot_col = dc; lv_obj_set_style_text_color(lbl_dot, lv_color_hex(dc), 0); }
-  set_text(lbl_dot, cache_dot, sizeof(cache_dot), g_sim ? "SIM" : "DOT");
+  set_text(lbl_dot, cache_dot, sizeof(cache_dot), (g_sim || g_msim) ? "SIM" : "DOT");
   if (cfg.mode == M_WEN) {
     lv_obj_clear_flag(lbl_app, LV_OBJ_FLAG_HIDDEN);
     uint32_t ac = bridge_app_connected() ? C_GREEN : C_AMBER;
@@ -2665,13 +2668,16 @@ void loop() {
         lvgl_port_unlock();
       }
     }
-    else if (c == '?') {                               // vasos recordados y retención (para simular sin avisos)
+    else if (c == 'v') {                               // vasos recordados y retención (para simular sin avisos)
       float r = 0;
       const uint8_t n = espGuide.retentionAvg(&r);
       const core::EspGuideState &st = espGuide.state();
       Serial.printf("[ESPG] Vasos: dosificador %.1f g, molino %.1f g, taza %.1f g, taza AeroPress %.1f g | "
                     "retencion media %+.1f g (%u cafes)\n", st.knownDoser, st.knownGrinder, st.knownCup,
                     st.knownCupA, n ? r : 0.0f, n);
+    }
+    else if (c == 'L') {                               // diseño A / B (pruebas y capturas)
+      if (lvgl_port_lock(200)) { cfg.layout = !cfg.layout; apply_layout(); update_captions(); cfg_dirty = true; cfg_save(); lvgl_port_unlock(); }
     }
     else if (c == 'M') {                               // cambiar de modo (pruebas)
       if (lvgl_port_lock(100)) { set_mode((cfg.mode + 1) % N_MODES); lvgl_port_unlock(); }

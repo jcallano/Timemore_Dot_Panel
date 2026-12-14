@@ -141,6 +141,12 @@ void PourGuide::stopAndSave() {
     s_.pourEndMs   = total;
     s_.waterTotalG = host_->net();
   }
+  // Sin agua de verdad (el server quitado, una tara a destiempo) no hay nada que guardar
+  if (s_.waterTotalG < 1.0f) {
+    logf("[GUIA] Sin agua vertida (%.1f g): no se guarda.", s_.waterTotalG);
+    s_.pourId = 0;
+    return;
+  }
   const uint8_t pours  = seg_.livePours(host_->net());
   const bool bloom     = s_.bloomEndMs > 0 && s_.bloomWaterG >= 1.0f;
   const uint8_t inBrew = pours > s_.poursAtBloomEnd ? static_cast<uint8_t>(pours - s_.poursAtBloomEnd) : 0;
