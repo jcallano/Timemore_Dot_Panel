@@ -330,6 +330,7 @@ uint32_t processedSampleSeq              = 0;   // Solo bridge_tx
 volatile bool flowResetRequested         = false;
 volatile bool weightIsStable             = true;
 volatile uint8_t scaleBatteryPct         = 90;
+volatile bool scaleBatteryKnown          = false;   // PANEL: ya llegó un aviso de batería de la Dot
 volatile uint32_t timemorePacketsRxCount = 0;
 volatile uint32_t acaiaPacketsTxCount    = 0;
 
@@ -1130,6 +1131,16 @@ void onTimemoreNotifyCallback(NimBLERemoteCharacteristic* pRemoteCharacteristic,
       if (pData[off + 2] == 0x01 && pData[off + 3] == 0x01) {
         lastW = pData + off; lastWLen = flen;
       } else {
+        // Aviso de batería de la Dot (01 05 .. [barras] [%]), cada ~30 s: se decodifica aquí porque abajo solo
+        // llega la trama de peso
+        if (pData[off + 2] == 0x01 && pData[off + 3] == 0x05) {
+          const tmproto::ParseResult br = tmproto::parsePayload(pData + off, flen);
+          if (br.hasBattery && br.batteryPct <= 100) {
+            batt = br.batteryPct;
+            scaleBatteryPct = batt;
+            scaleBatteryKnown = true;
+          }
+        }
         uint8_t k = g_otherHead % 8;
         size_t n = (flen < 20) ? flen : 20;
         memcpy((void*)g_otherFrame[k], pData + off, n);
@@ -1152,6 +1163,13 @@ void onTimemoreNotifyCallback(NimBLERemoteCharacteristic* pRemoteCharacteristic,
   if (scaleUsesDotService && length >= 8 && pData[0] == 0xA5 && pData[1] == 0x5A) {
     const tmproto::ParseResult pr = tmproto::parsePayload(pData, length);
     isWeight = pr.hasWeight;
+    // Aviso de batería que la Dot manda sola cada ~30 s: A5 5A 01 05 00 02 [barras] [%] (el OLED lo usa así;
+    // "03 64" = 3 barras, 100 %). La respuesta al sondeo (02 05) no es un porcentaje y el núcleo no la toma.
+    if (pr.hasBattery && pr.batteryPct <= 100) {
+      batt = pr.batteryPct;
+      scaleBatteryPct = batt;
+      scaleBatteryKnown = true;
+    }
     if (isWeight) {
       parsedWeight = pr.grams;
       parsedStable = pr.stable;
@@ -2997,6 +3015,7 @@ bool bridge_app_connected()       { return appConnected; }
 bool bridge_enabled()             { return g_bridgeEnabled; }
 bool bridge_app_timer_running()   { return timerRunning; }
 uint8_t bridge_scale_battery()    { return scaleBatteryPct; }
+bool bridge_scale_battery_known() { return scaleBatteryKnown && bridge_scale_connected(); }
 const char* bridge_name()         { return acaiaDeviceName; }
 const char* bridge_scale_mac()    { return hasSavedMac ? savedTimemoreMac : ""; }
 

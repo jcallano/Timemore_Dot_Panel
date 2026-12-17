@@ -22,7 +22,7 @@ El panel lee **28 bytes** cada 20 ms, sin escribir antes ningún registro. Los c
 | 20–21 | `tempSeq` | Número de lectura de temperatura |
 | 22–23 | `settingsRev` | Cambia con ajustes nuevos (Home Assistant). Aún sin uso |
 | 24–25 | `rtdRaw` | Código RTD de 15 bits del MAX31865 (diagnóstico) |
-| 26 | — | Reservado (0) |
+| 26 | `batt20mV` | Tensión de la 18650 en pasos de 20 mV (`205` = 4,10 V; 0 = sin lectura). Antes reservado: los coprocesadores viejos envían 0 |
 | 27 | `crc` | CRC-8 |
 
 **Los encoders van como contadores que solo suben**, no como sucesos que haya que confirmar:
@@ -105,3 +105,9 @@ Ya montado detrás de la pantalla no se ve: se apaga con `l` en su consola o con
 | Coprocesador | `C0` / `C<temp>` | Calibración de la sonda: punto de hielo / punto caliente a esa temperatura (p. ej. `C99.3`) |
 | Coprocesador | `Cs` / `Cx` | Muestra / borra la calibración |
 | Coprocesador | `T` | Autotest del núcleo |
+
+## El coprocesador no puede grabar su flash con el esclavo activo
+
+Mientras graba la flash (subida de firmware por WiFi o por BLE), el ESP32-S3 desactiva la caché y el esclavo no puede contestar. Si en ese momento el maestro está leyendo, el esclavo estira SCL y el maestro del panel (ESP-IDF `i2c_master`) se queda bloqueado. Con él se bloquean el táctil, que va por el mismo bus, y la pantalla, y solo se recupera reiniciando el panel.
+
+Por eso, antes de grabar, el coprocesador **suelta el esclavo** (`i2c_release()` en `copro.ino`): espera a que empiece una lectura, deja que termine y llama a `Wire.end()` en el hueco hasta la siguiente. Ya no lo vuelve a activar hasta reiniciarse. El panel lo ve ausente durante la subida: tras 5 lecturas fallidas lo intenta solo cada 2 s y lo recupera cuando el coprocesador vuelve.

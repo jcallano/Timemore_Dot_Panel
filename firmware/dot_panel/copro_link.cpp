@@ -63,9 +63,12 @@ void link_task(void*) {
   int fails = 0;
   uint32_t lastSearch = 0;
   bool announced = false;
+  bool searching = false;   // perdido: se prueba con una lectura cada SEARCH_MS
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(PERIOD_MS));
-    if (!g_dev) {
+    // Sin coprocesador (nunca visto, o perdido: reinicio, subida de firmware), un intento cada SEARCH_MS en
+    // vez de leer a 50 Hz, para no ocupar el bus del táctil con lecturas que fallan.
+    if (!g_dev || searching) {
       if (millis() - lastSearch < SEARCH_MS && lastSearch) continue;
       lastSearch = millis();
       if (!attach()) continue;
@@ -90,10 +93,16 @@ void link_task(void*) {
       portENTER_CRITICAL(&g_mux);
       if (err == ESP_OK) g_info.badCrc++; else g_info.nacks++;
       portEXIT_CRITICAL(&g_mux);
-      if (++fails >= MAX_FAILS) { fails = 0; lost(); announced = false; }
+      if (searching) continue;
+      if (++fails >= MAX_FAILS) {
+        fails = 0; lost(); announced = false;
+        searching = true;
+        lastSearch = millis();   // el siguiente intento, dentro de SEARCH_MS
+      }
       continue;
     }
     fails = 0;
+    searching = false;
 
     // Coprocesador nuevo o reiniciado: los ajustes del panel mandan
     if (s.session != g_lastSession) {
@@ -115,6 +124,7 @@ void link_task(void*) {
     g_info.session = s.session;
     g_info.probeFault = s.probeFault;
     g_info.rtdRaw = s.rtdRaw;
+    g_info.batt20mV = s.batt20mV;
     g_info.reads++;
     if (us > g_info.maxReadUs) g_info.maxReadUs = us;
     if (got) { add(g_ev[0], ev[0]); add(g_ev[1], ev[1]); g_evPending = true; }

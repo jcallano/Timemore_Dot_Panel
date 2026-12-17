@@ -29,6 +29,8 @@ struct BleOtaConfig {
   uint32_t idleMs;       // sin actividad durante este tiempo -> sale
   bool (*cancel)();      // true = salir (puede ser nullptr)
   void (*status)(BleOtaState st, uint32_t done, uint32_t total);   // para la pantalla o el LED (nullptr)
+  void (*beforeFlash)() = nullptr;   // justo antes de empezar a grabar, con el PIN ya comprobado (nullptr):
+                                     // el coprocesador suelta ahí su I2C (al grabar no puede atenderlo)
 };
 
 // Arranca NimBLE como servidor con el servicio OTA y atiende la subida. La pila BLE debe estar parada

@@ -14,6 +14,7 @@ struct CoproInfo {
   uint8_t session;         // cambia en cada arranque del coprocesador
   uint8_t probeFault;
   uint16_t rtdRaw;
+  uint8_t batt20mV;        // tensión de la 18650 en pasos de 20 mV (copro::battVolts); 0 = sin lectura
   uint32_t reads, badCrc, nacks;
   uint32_t maxReadUs;      // la lectura más lenta (el estiramiento del reloj del coprocesador)
 };

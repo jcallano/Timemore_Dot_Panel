@@ -22,7 +22,7 @@ enum : size_t {
   O_VERSION = 0, O_FLAGS = 1, O_SESSION = 2, O_BEAT = 3, O_FAULT = 4, O_DOWN = 5,
   O_KNOB0 = 6,   // pos (2), press, click, dbl, hold  -> 6 bytes por encoder
   O_KNOB1 = 12,
-  O_TEMP = 18, O_TSEQ = 20, O_SREV = 22, O_RAW = 24, O_RESERVED = 26, O_CRC = 27,
+  O_TEMP = 18, O_TSEQ = 20, O_SREV = 22, O_RAW = 24, O_BATT = 26, O_CRC = 27,
 };
 static_assert(O_CRC == STATUS_LEN - 1, "el CRC va en el último byte");
 
@@ -50,6 +50,7 @@ void packStatus(const Status& s, uint8_t out[STATUS_LEN]) {
   put16(out + O_TSEQ, s.tempSeq);
   put16(out + O_SREV, s.settingsRev);
   put16(out + O_RAW, s.rtdRaw);
+  out[O_BATT] = s.batt20mV;
   out[O_CRC] = crc8(out, STATUS_LEN - 1);
 }
 
@@ -69,6 +70,7 @@ bool unpackStatus(const uint8_t* in, size_t n, Status& s) {
   s.tempSeq     = get16(in + O_TSEQ);
   s.settingsRev = get16(in + O_SREV);
   s.rtdRaw      = get16(in + O_RAW);
+  s.batt20mV    = in[O_BATT];
   return true;
 }
 

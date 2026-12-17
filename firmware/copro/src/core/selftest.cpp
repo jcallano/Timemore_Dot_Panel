@@ -919,13 +919,17 @@ void testCopro() {
   s.tempCx100 = 9345;
   s.tempSeq = 65535;
   s.rtdRaw = 10512;
+  s.batt20mV = copro::battTo20mV(4.106f);
   uint8_t b[copro::STATUS_LEN];
   copro::packStatus(s, b);
   copro::Status r;
   const bool ok = copro::unpackStatus(b, sizeof(b), r);
   check(ok && r.session == 0x5A && r.beat == 200 && r.down == copro::DOWN_B && r.knob[0].pos == -3 &&
         r.knob[1].pos == 32767 && r.knob[1].press == 255 && r.knob[1].click == 7 && r.tempCx100 == 9345 &&
-        r.tempSeq == 65535 && r.rtdRaw == 10512, "Copro: el bloque de estado va y vuelve igual");
+        r.tempSeq == 65535 && r.rtdRaw == 10512 && r.batt20mV == 205,
+        "Copro: el bloque de estado va y vuelve igual");
+  check(copro::battTo20mV(0.0f) == 0 && copro::battTo20mV(9.0f) == 255 &&
+        fabsf(copro::battVolts(r.batt20mV) - 4.10f) < 0.001f, "Copro: bateria en pasos de 20 mV (4,106 V -> 4,10 V; 0 = sin lectura)");
   b[19] ^= 0x01;
   check(!copro::unpackStatus(b, sizeof(b), r), "Copro: un bit cambiado -> CRC mal, se descarta");
   uint8_t ff[copro::STATUS_LEN], zz[copro::STATUS_LEN];

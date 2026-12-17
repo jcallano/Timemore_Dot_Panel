@@ -60,7 +60,14 @@ struct Status {
   uint16_t tempSeq    = 0;   // número de lectura (sube con cada una nueva)
   uint16_t settingsRev = 0;  // cambia cuando hay ajustes nuevos (Home Assistant)
   uint16_t rtdRaw     = 0;   // código RTD de 15 bits del MAX31865 (diagnóstico)
+  uint8_t batt20mV    = 0;   // tensión de la 18650 en pasos de 20 mV (0-5,10 V); 0 = sin lectura (sin divisor,
+                             // interruptor abierto). Era el byte reservado: un panel antiguo lo ignora
 };
+
+constexpr uint8_t battTo20mV(float volts) {
+  return volts <= 0.0f ? 0 : volts >= 5.1f ? 255 : (uint8_t)(volts * 50.0f + 0.5f);
+}
+constexpr float battVolts(uint8_t b20) { return b20 * 0.02f; }
 
 uint8_t crc8(const uint8_t* data, size_t n);   // CRC-8 polinomio 0x31, inicial 0xFF (el de Sensirion)
 

@@ -16,10 +16,13 @@
  * Conexiones (SPEC.md 2.3), todo a 3V3 y GND:
  *   Encoder "Ajustes": CLK 4, DT 5, SW 6     Encoder "Acción": CLK 15, DT 16, SW 7     "+" de los encoders: GPIO 17 (Ajustes) y 18 (Acción)
  *   MAX31865: SCK 12, SDI(MOSI) 11, SDO(MISO) 13, CS 10, VIN GPIO 14, GND GPIO 1     Zumbador: 2     I2C al panel: SDA 41, SCL 40, GND GPIO 42
+ *   Batería: punto medio del divisor 100k/100k de la 18650 al GPIO 9 (ADC1)
  *
  * Consola (USB nativo, 115200): 's' estado, 'b' prueba del zumbador, 'p' pasivo/activo, 'm' silencio, 'V<n>' volumen (0-100), 'l' LED,
  * 'C0' / 'C<temp>' / 'Cs' / 'Cx' calibración de la sonda (hielo, ebullición, ver, borrar),
  * 'T' autotest del núcleo, 'v' traza de lo que pasa por el I2C.
+ * Red (net_console.*): 'n' estado, 'W<red>|<clave>' guarda la WiFi ('W' solo la borra), 'O<clave>' clave de la subida.
+ * La consola también va por TCP (puerto 23, tools/consola.ps1) y el firmware se sube por WiFi (tools/subir_copro.ps1).
  *
  * Placa: esp32:esp32:esp32s3:USBMode=hwcdc,CDCOnBoot=cdc,FlashSize=8M,PSRAM=opi,PartitionScheme=default_8MB
  */
@@ -36,6 +39,7 @@
 #include "src/core/temperature.h"
 #include "src/core/selftest.h"
 #include "src/shared/ble_ota.h"
+#include "net_console.h"
 
 #define FW_VERSION "0.1.0"
 
@@ -53,6 +57,11 @@ static const int PIN_SCK = 12, PIN_MOSI = 11, PIN_MISO = 13, PIN_CS = 10;
 static const int PIN_BUZZER = 2;
 // I2C con el panel en 41/40, juntos en la tira derecha; el 42 hace de GND del cable (solo vuelve la corriente de los pull-ups)
 static const int PIN_SDA = 41, PIN_SCL = 40, I2C_GND = 42;
+// Tensión de la 18650: divisor 100k/100k con 100 nF en los pads del UPS (SPEC 2.4). ADC1: el ADC2 no va con el WiFi.
+static const int PIN_BAT = 9;
+// 2,0 nominal, corregido con el multímetro (2026-12-17): 4,106 V en el portapilas frente a 4,04 V leídos -> × 1,0163
+// (tolerancia de las resistencias y del ADC). Propio de esta unidad.
+static const float BAT_DIV = 2.0f * 4.106f / 4.04f;
 
 static const float RTD_REF = 430.0f;   // resistencia de referencia del módulo MAX31865
 
@@ -63,6 +72,8 @@ static copro::Status g_st;
 static uint8_t g_block[copro::STATUS_LEN];   // el bloque ya empaquetado, listo para la petición
 static volatile bool g_trace = false;
 static volatile uint32_t g_reads = 0, g_cmds = 0, g_badCmds = 0;
+static bool g_i2cOk = false;          // esclavo I2C arrancado (ver i2c_start)
+static volatile bool g_i2cHold = false;   // suelto hasta el reinicio (ver i2c_release)
 static volatile uint32_t g_lastReadMs = 0;   // la última lectura del panel
 
 // Marca de este firmware: la actualización por BLE solo acepta imágenes que la lleven (no el firmware del panel)
@@ -305,9 +316,9 @@ static void cal_load() {
 
 static void cal_print() {
   for (int i = 0; i < 2; i++)
-    if (g_cal[i].set) Serial.printf("[CAL] punto %s: medida %.2f C -> real %.2f C\n", i ? "alto" : "bajo", g_cal[i].meas, g_cal[i].ref);
-    else Serial.printf("[CAL] punto %s: sin tomar\n", i ? "alto" : "bajo");
-  Serial.printf("[CAL] T = %.5f * T_sin_corregir %+.3f C\n", g_calGain, g_calOffset);
+    if (g_cal[i].set) Con.printf("[CAL] punto %s: medida %.2f C -> real %.2f C\n", i ? "alto" : "bajo", g_cal[i].meas, g_cal[i].ref);
+    else Con.printf("[CAL] punto %s: sin tomar\n", i ? "alto" : "bajo");
+  Con.printf("[CAL] T = %.5f * T_sin_corregir %+.3f C\n", g_calGain, g_calOffset);
 }
 
 // Media y margen (max - min) de la ventana; false si aún no hay lecturas suficientes
@@ -334,15 +345,15 @@ static void cal_command(const String &arg) {
     prefs.remove("c0m"); prefs.remove("c0r"); prefs.remove("c1m"); prefs.remove("c1r");
     g_cal[0].set = g_cal[1].set = false;
     cal_compute();
-    Serial.println("[CAL] calibracion borrada");
+    Con.println("[CAL] calibracion borrada");
     return;
   }
   const float ref = a.toFloat();
-  if (ref < -5.0f || ref > 110.0f || (ref == 0.0f && a[0] != '0')) { Serial.println("[CAL] uso: C0 (hielo), C<temp> (p. ej. C99.3), Cs, Cx"); return; }
+  if (ref < -5.0f || ref > 110.0f || (ref == 0.0f && a[0] != '0')) { Con.println("[CAL] uso: C0 (hielo), C<temp> (p. ej. C99.3), Cs, Cx"); return; }
   float mean, span;
-  if (!cal_window(&mean, &span)) { Serial.println("[CAL] no hay lecturas de la sonda"); return; }
+  if (!cal_window(&mean, &span)) { Con.println("[CAL] no hay lecturas de la sonda"); return; }
   if (span > 0.15f) {
-    Serial.printf("[CAL] la lectura no esta estable (varia %.2f C en 3 s): espera y repite\n", span);
+    Con.printf("[CAL] la lectura no esta estable (varia %.2f C en 3 s): espera y repite\n", span);
     return;
   }
   const int slot = ref < 50.0f ? 0 : 1;
@@ -352,7 +363,7 @@ static void cal_command(const String &arg) {
   g_cal[slot] = p;
   cal_compute();
   if (g_calGain < 0.97f || g_calGain > 1.03f || fabsf(g_calOffset) > 3.0f) {
-    Serial.printf("[CAL] rechazado: daria T = %.4f * T %+.2f C. Comprueba la temperatura de referencia\n", g_calGain, g_calOffset);
+    Con.printf("[CAL] rechazado: daria T = %.4f * T %+.2f C. Comprueba la temperatura de referencia\n", g_calGain, g_calOffset);
     g_cal[slot] = save;
     cal_compute();
     return;
@@ -361,7 +372,7 @@ static void cal_command(const String &arg) {
   prefs.putFloat(k, p.meas);
   k[2] = 'r';
   prefs.putFloat(k, p.ref);
-  Serial.printf("[CAL] punto %s guardado: medida %.2f C (margen %.2f) -> real %.2f C\n", slot ? "alto" : "bajo", mean, span, ref);
+  Con.printf("[CAL] punto %s guardado: medida %.2f C (margen %.2f) -> real %.2f C\n", slot ? "alto" : "bajo", mean, span, ref);
   cal_print();
   beep(copro::BEEP_STEP);
 }
@@ -390,6 +401,33 @@ static void temp_task(void *) {
     publish();
     vTaskDelay(pdMS_TO_TICKS(25));             // ~10 lecturas/s
   }
+}
+
+// ---------------------------------------------------------------- batería
+// Cada 250 ms: media de 16 lecturas calibradas (mV) y un filtro lento; al bloque de estado en pasos de 20 mV
+// (el panel la pasa a % con core::Battery). Bajo 300 mV en el pin no hay divisor o el interruptor está
+// abierto: 0 = sin lectura.
+static volatile float g_batPinMv = NAN;
+static const float BAT_MIN_PIN_MV = 300.0f;
+
+static void bat_service() {
+  static uint32_t t = 0;
+  if (millis() - t < 250) return;
+  t = millis();
+  uint32_t sum = 0;
+  for (int i = 0; i < 16; i++) sum += analogReadMilliVolts(PIN_BAT);
+  const float mv = sum / 16.0f;
+  // Al conectar la celda, la primera lectura buena se toma tal cual (si no, el filtro tarda en subir desde 0)
+  const float prev = g_batPinMv;
+  const float f = (isnan(prev) || prev < BAT_MIN_PIN_MV) ? mv : prev + 0.2f * (mv - prev);
+  g_batPinMv = f;
+  const uint8_t b20 = f < BAT_MIN_PIN_MV ? 0 : copro::battTo20mV(f * BAT_DIV / 1000.0f);
+  bool changed;
+  portENTER_CRITICAL(&g_mux);
+  changed = g_st.batt20mV != b20;
+  g_st.batt20mV = b20;
+  portEXIT_CRITICAL(&g_mux);
+  if (changed) publish();
 }
 
 // ---------------------------------------------------------------- esclavo I2C
@@ -457,7 +495,7 @@ static void on_receive(int n) {
   copro::Command c;
   if (copro::parseCommand(buf, k, c)) apply_command(c);
   else g_badCmds++;
-  if (g_trace) Serial.printf("[I2C] escritura de %d bytes: orden 0x%02X\n", n, k ? buf[0] : 0);
+  if (g_trace) Con.printf("[I2C] escritura de %d bytes: orden 0x%02X\n", n, k ? buf[0] : 0);
 }
 
 // ---------------------------------------------------------------- arduino
@@ -466,19 +504,66 @@ static void print_status() {
   portENTER_CRITICAL(&g_mux);
   s = g_st;
   portEXIT_CRITICAL(&g_mux);
-  Serial.printf("[COP] sesion %02X beat %u  lecturas I2C %lu  ordenes %lu (malas %lu)\n", s.session, s.beat,
+  Con.printf("[COP] esclavo I2C %s, ultima lectura hace %lu ms\n", g_i2cOk ? "activo" : g_i2cHold ? "suelto (subida)" : "SIN ARRANCAR",
+             (unsigned long)(millis() - g_lastReadMs));
+  Con.printf("[COP] sesion %02X beat %u  lecturas I2C %lu  ordenes %lu (malas %lu)\n", s.session, s.beat,
                 (unsigned long)g_reads, (unsigned long)g_cmds, (unsigned long)g_badCmds);
   for (int i = 0; i < 2; i++)
-    Serial.printf("[COP] %s: pos %d  pulsa %u clic %u doble %u larga %u  %s\n", i ? "Accion " : "Ajustes",
+    Con.printf("[COP] %s: pos %d  pulsa %u clic %u doble %u larga %u  %s\n", i ? "Accion " : "Ajustes",
                   s.knob[i].pos, s.knob[i].press, s.knob[i].click, s.knob[i].dbl, s.knob[i].hold,
                   (s.down & (1u << i)) ? "PULSADO" : "");
-  if (!(s.flags & copro::F_PROBE_SEEN)) Serial.printf("[COP] MAX31865: no responde (raw %u)\n", s.rtdRaw);
-  else if (s.probeFault) Serial.printf("[COP] MAX31865: fallo 0x%02X (raw %u)\n", s.probeFault, s.rtdRaw);
-  else Serial.printf("[COP] PT100 %.2f C (sin corregir %.2f C; raw %u, %.2f ohm)\n", s.tempCx100 / 100.0f,
+  if (!(s.flags & copro::F_PROBE_SEEN)) Con.printf("[COP] MAX31865: no responde (raw %u)\n", s.rtdRaw);
+  else if (s.probeFault) Con.printf("[COP] MAX31865: fallo 0x%02X (raw %u)\n", s.probeFault, s.rtdRaw);
+  else Con.printf("[COP] PT100 %.2f C (sin corregir %.2f C; raw %u, %.2f ohm)\n", s.tempCx100 / 100.0f,
                      copro_pt100(s.rtdRaw), s.rtdRaw, s.rtdRaw * RTD_REF / 32768.0f);
-  Serial.printf("[COP] zumbador %s%s, volumen %u %%\n", g_buzzerActive ? "ACTIVO" : "pasivo",
+  float mean, span;
+  if (cal_window(&mean, &span))   // ruido de la sonda: oscilación pico a pico de las últimas 30 lecturas (~3 s)
+    Con.printf("[COP] PT100 ultimos 3 s: media %.2f C, oscilacion %.3f C\n", mean, span);
+  const float pin = g_batPinMv;
+  if (isnan(pin)) Con.println("[COP] bateria: sin lectura");
+  else if (pin < BAT_MIN_PIN_MV) Con.printf("[COP] bateria: sin lectura (sin divisor o interruptor abierto; pin %.0f mV)\n", pin);
+  else Con.printf("[COP] bateria %.2f V (pin %.0f mV)\n", pin * BAT_DIV / 1000.0f, pin);
+  Con.printf("[COP] zumbador %s%s, volumen %u %%\n", g_buzzerActive ? "ACTIVO" : "pasivo",
                 g_muted ? ", silenciado" : "", g_volume);
-  Serial.printf("[COP] LED de diagnostico %s\n", g_ledOn ? "encendido" : "apagado");
+  Con.printf("[COP] LED de diagnostico %s\n", g_ledOn ? "encendido" : "apagado");
+  net_print_status();
+}
+
+// Arranca el esclavo I2C. El core lo abandona si al empezar ve el bus ocupado ("Bus busy", solo un aviso):
+// pasa cuando el coprocesador arranca con el panel ya leyendo a 50 Hz. Se reintenta unas cuantas veces
+// con pausas cortas, y si aun así no entra, loop() vuelve a probar cada segundo.
+
+static void i2c_start(bool boot) {   // boot: avisa por la consola (los reintentos de loop() callan)
+  for (int i = 0; i < 25 && !g_i2cOk; i++) {
+    g_i2cOk = Wire.begin((uint8_t)copro::I2C_ADDR, PIN_SDA, PIN_SCL, 400000);
+    if (!g_i2cOk) delay(1 + (esp_random() % 7));   // cae en otro punto del ciclo de lecturas del panel
+  }
+  if (g_i2cOk && boot)
+    Con.printf("[COP] esclavo I2C en 0x%02X (SDA %d, SCL %d)\n", copro::I2C_ADDR, PIN_SDA, PIN_SCL);
+  else if (boot)
+    Con.println("[COP] el esclavo I2C no arranca (bus ocupado?): se reintenta cada segundo");
+}
+
+// Suelta el esclavo I2C sin dejar colgado al panel: espera a que empiece una lectura suya (cada 20 ms), deja
+// que acabe (28 bytes a 400 kHz y el estiramiento: < 2 ms) y lo suelta en el hueco hasta la siguiente. Se
+// usa al empezar una subida de firmware: mientras se graba la flash, el esclavo no puede contestar, estira
+// SCL y el maestro del panel se quedaba bloqueado (táctil incluido) hasta reiniciarlo. Hasta el reinicio,
+// loop() no lo vuelve a arrancar (g_i2cHold).
+void i2c_release() {
+  g_i2cHold = true;
+  if (!g_i2cOk) return;
+  const uint32_t r0 = g_reads, t0 = millis();
+  while (g_reads == r0 && millis() - t0 < 100) delayMicroseconds(200);   // sin panel: 100 ms y sigue
+  delay(4);
+  Wire.end();
+  g_i2cOk = false;
+}
+
+void safe_restart() {
+  Con.flush();
+  i2c_release();
+  delay(100);
+  ESP.restart();
 }
 
 void setup() {
@@ -492,9 +577,12 @@ void setup() {
   pinMode(MAX_VCC, OUTPUT); digitalWrite(MAX_VCC, HIGH);
   gpio_set_drive_capability((gpio_num_t)MAX_VCC, GPIO_DRIVE_CAP_3);
   Serial.begin(115200);
+  Con.begin();
   const uint32_t t0 = millis();
   while (!Serial && millis() - t0 < 1500) delay(10);
-  Serial.println("\n[COP] Timemore Dot Panel coprocesador v" FW_VERSION);
+  Con.println("\n[COP] Timemore Dot Panel coprocesador v" FW_VERSION);
+
+  analogSetPinAttenuation(PIN_BAT, ADC_11db);   // hasta ~3,1 V en el pin: la celda llena da 2,1 V
 
   prefs.begin("copro", false);
   cal_load();
@@ -538,28 +626,27 @@ void setup() {
   // Esclavo I2C: el panel es el maestro, a 400 kHz
   Wire.onRequest(on_request);
   Wire.onReceive(on_receive);
-  if (Wire.begin((uint8_t)copro::I2C_ADDR, PIN_SDA, PIN_SCL, 400000))
-    Serial.printf("[COP] esclavo I2C en 0x%02X (SDA %d, SCL %d)\n", copro::I2C_ADDR, PIN_SDA, PIN_SCL);
-  else
-    Serial.println("[COP] el esclavo I2C no arranca");
+  i2c_start(true);
 
-  Serial.printf("[COP] sesion %02X, zumbador %s. 's' estado, 'b' prueba del zumbador, 'p' pasivo/activo, "
-                "'m' silencio, 'V<n>' volumen, 'l' LED, 'C' calibrar sonda, 'U' actualizar por BLE, 'T' autotest, 'v' traza I2C\n", g_st.session, g_buzzerActive ? "activo" : "pasivo");
+  Con.printf("[COP] sesion %02X, zumbador %s. 's' estado, 'b' prueba del zumbador, 'p' pasivo/activo, "
+                "'m' silencio, 'V<n>' volumen, 'l' LED, 'C' calibrar sonda, 'U' actualizar por BLE, 'T' autotest, 'v' traza I2C, 'n' red, 'W<red>|<clave>' WiFi, 'O<clave>' clave de subida\n", g_st.session, g_buzzerActive ? "activo" : "pasivo");
+  net_begin(prefs);
   beep(copro::BEEP_CLICK);
 }
 
 // ---------------------------------------------------------------- actualización por BLE
 // La pide el panel (CMD_OTA con el PIN que muestra en su pantalla) o la consola ('U'). El resto de tareas
-// sigue (encoders, sonda, I2C): el panel ve F_OTA y F_OTA_LINK en el bloque de estado. Al salir, reinicia.
+// sigue (encoders, sonda, I2C): el panel ve F_OTA y F_OTA_LINK en el bloque de estado hasta que empieza a
+// grabar; ahí suelta el I2C (i2c_release) y el panel lo ve ausente hasta el reinicio. Al salir, reinicia.
 static void ota_status(BleOtaState st, uint32_t done, uint32_t total) {
   set_flag(copro::F_OTA_LINK, st == BLE_OTA_CONNECTED || st == BLE_OTA_RECEIVING || st == BLE_OTA_VERIFYING);
   if (st == BLE_OTA_RECEIVING && total) {
     static int shown = -1;
     const int pct = (int)((uint64_t)done * 100 / total);
-    if (pct / 10 != shown / 10) { shown = pct; Serial.printf("[OTA] %d %%\n", pct); }
+    if (pct / 10 != shown / 10) { shown = pct; Con.printf("[OTA] %d %%\n", pct); }
     rgbLedWrite(PIN_LED, (pct & 1) ? 30 : 6, 0, (pct & 1) ? 30 : 6);   // magenta parpadeando
   } else {
-    Serial.printf("[OTA] %s\n", ble_ota_state_text(st));
+    Con.printf("[OTA] %s\n", ble_ota_state_text(st));
   }
 }
 
@@ -575,14 +662,16 @@ static void run_ota() {
   cfg.idleMs = 300000UL;             // 5 min sin actividad
   cfg.cancel = [] { return (bool)g_otaExit; };
   cfg.status = ota_status;
+  cfg.beforeFlash = i2c_release;   // al grabar no puede atender al panel: el panel lo verá ausente hasta el reinicio
   ble_ota_run(cfg);
-  Serial.println("[OTA] Fin del modo actualización: reiniciando");
-  delay(200);
-  ESP.restart();
+  Con.println("[OTA] Fin del modo actualización: reiniciando");
+  safe_restart();
 }
 
 void loop() {
   if (g_otaReq) run_ota();
+  static uint32_t t_i2c = 0;
+  if (!g_i2cOk && !g_i2cHold && millis() - t_i2c >= 1000) { t_i2c = millis(); i2c_start(false); }
   // Muestra los cambios de los encoders y de la sonda (como copro_test_01), para probar sin el panel
   static copro::Knob last[2];
   static uint32_t t_tmp = 0;
@@ -595,23 +684,29 @@ void loop() {
     if (k.pos != l.pos || k.press != l.press || k.click != l.click || k.dbl != l.dbl || k.hold != l.hold) {
       const char *ev = k.hold != l.hold ? "PULSACION LARGA" : k.dbl != l.dbl ? "DOBLE CLIC" :
                        k.click != l.click ? "CLIC" : k.press != l.press ? "pulsado" : "gira";
-      Serial.printf("[ENC] %s: %s (pos %d)\n", i ? "Accion " : "Ajustes", ev, k.pos);
+      Con.printf("[ENC] %s: %s (pos %d)\n", i ? "Accion " : "Ajustes", ev, k.pos);
       g_ledFlashMs = millis();
       last[i] = k;
     }
   }
+  bat_service();
+  net_loop();
+  {   // F_WIFI en el bloque de estado
+    static bool wifi = false;
+    if (net_connected() != wifi) { wifi = net_connected(); set_flag(copro::F_WIFI, wifi); publish(); }
+  }
   if (g_trace && millis() - t_tmp >= 1000) { t_tmp = millis(); print_status(); }
   led_service(g_lastReadMs, (s.flags & copro::F_PROBE_SEEN) && s.probeFault);
 
-  while (Serial.available()) {
-    const int c = Serial.read();
+  while (Con.available()) {
+    const int c = Con.read();
     if (c == 's') print_status();
     else if (c == 'b') beep(copro::BEEP_TEST);
     else if (c == 'p') {
       g_buzzerActive = !g_buzzerActive;
       prefs.putBool("bz_act", g_buzzerActive);
       buzzer_setup();
-      Serial.printf("[COP] zumbador %s\n", g_buzzerActive ? "ACTIVO (tono fijo)" : "pasivo (tono por PWM)");
+      Con.printf("[COP] zumbador %s\n", g_buzzerActive ? "ACTIVO (tono fijo)" : "pasivo (tono por PWM)");
       beep(copro::BEEP_STEP);
     }
     else if (c == 'm') {
@@ -619,18 +714,18 @@ void loop() {
       prefs.putBool("mute", g_muted);
       set_flag(copro::F_BUZZER_MUTED, g_muted);
       publish();
-      Serial.printf("[COP] zumbador %s\n", g_muted ? "silenciado" : "con sonido");
+      Con.printf("[COP] zumbador %s\n", g_muted ? "silenciado" : "con sonido");
     }
     else if (c == 'l') {
       g_ledOn = !g_ledOn;
       prefs.putBool("led", g_ledOn);
-      Serial.printf("[COP] LED de diagnostico %s\n", g_ledOn ? "encendido" : "apagado");
+      Con.printf("[COP] LED de diagnostico %s\n", g_ledOn ? "encendido" : "apagado");
     }
     else if (c == 'V') {                     // V<0-100>: volumen
-      const long v = Serial.parseInt();
+      const long v = Con.parseInt();
       g_volume = (uint8_t)constrain(v, 0, 100);
       prefs.putUChar("vol", g_volume);
-      Serial.printf("[COP] volumen %u %%\n", g_volume);
+      Con.printf("[COP] volumen %u %%\n", g_volume);
       beep(copro::BEEP_STEP);
     }
     else if (c == 'U') {                     // actualización por BLE sin el panel: PIN aleatorio
@@ -638,9 +733,12 @@ void loop() {
       g_otaExit = false;
       g_otaReq = true;
     }
-    else if (c == 'C') cal_command(Serial.readStringUntil('\n'));
-    else if (c == 'T') runSelfTests([](const char *line) { Serial.println(line); });
-    else if (c == 'v') { g_trace = !g_trace; Serial.printf("[COP] traza %s\n", g_trace ? "ACTIVADA" : "desactivada"); }
+    else if (c == 'C') cal_command(Con.readStringUntil('\n'));
+    else if (c == 'T') runSelfTests([](const char *line) { Con.println(line); });
+    else if (c == 'v') { g_trace = !g_trace; Con.printf("[COP] traza %s\n", g_trace ? "ACTIVADA" : "desactivada"); }
+    else if (c == 'n') net_print_status();
+    else if (c == 'W') net_set_wifi(prefs, Con.readStringUntil('\n'));   // W<red>|<clave>  (W solo: borrar)
+    else if (c == 'O') net_set_ota_pass(prefs, Con.readStringUntil('\n'));
   }
   delay(5);
 }

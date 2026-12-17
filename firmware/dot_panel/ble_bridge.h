@@ -26,6 +26,7 @@ bool bridge_app_connected();
 bool bridge_enabled();
 bool bridge_app_timer_running();
 uint8_t bridge_scale_battery();
+bool bridge_scale_battery_known();   // hay % real de la Dot (aviso recibido) y está conectada
 const char* bridge_name();
 const char* bridge_scale_mac();
 

@@ -124,6 +124,10 @@ const char* ble_ota_state_text(BleOtaState st) {
 }
 
 void ble_ota_run(const BleOtaConfig& cfg) {
+  auto flash_begin = [&](uint32_t n) {   // avisa antes de grabar (cfg.beforeFlash) y abre la partición
+    if (cfg.beforeFlash) cfg.beforeFlash();
+    return Update.begin(n);
+  };
   auto report = [&](BleOtaState st, uint32_t done, uint32_t total) {
     if (cfg.status) cfg.status(st, done, total);
   };
@@ -211,7 +215,7 @@ void ble_ota_run(const BleOtaConfig& cfg) {
         } else if (size < 0x24) {
           st = 2;
           report(BLE_OTA_NOT_FIRMWARE, 0, 0);
-        } else if (!Update.begin(size)) {
+        } else if (!flash_begin(size)) {
           st = 3;
           Serial.printf("[OTA] Update.begin(%lu): %s\n", (unsigned long)size, Update.errorString());
           report(BLE_OTA_TOO_LARGE, 0, size);

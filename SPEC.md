@@ -77,10 +77,10 @@ Panel de control físico, independiente y de código abierto para la báscula **
 | 10 | **Kit de cables PH2.0** (2, 3, 4, 5 y 6 pines, 15 cm, 26 AWG) | **No encaja en la 7B** (sus conectores son HY2.0, 2026-12-12). Sirve dentro de la caja para los módulos (encoders, MAX31865, zumbador) | ✅ Pedido (OMR 3.52) |
 | 11 | Caja impresa en **PETG** (Creality K1 Max) | Carcasa | Filamento |
 | 12 | **Insertos roscados de latón M2 / M2.5 / M3** (kit surtido) + tornillos Allen M2.5 y M3 | Roscas metálicas en la caja impresa: placa de 7", MAX31865, tapa trasera | Por comprar (~6–10 USD) |
-| 14 | **Módulo UPS JL-1P** de 5 V con portapilas 18650 (89,4 × 22 mm, 4 agujeros Ø3,2) | Alimenta las dos placas y carga la 18650 por su USB-C (sección 2.4) | Disponible |
+| 14 | **Módulo UPS JL-1P** de 5 V con portapilas 18650 (89,4 × 22 mm, 4 agujeros Ø3,2), placa **V2125** | Alimenta las dos placas y carga la 18650 por su USB-C (sección 2.4). Elevador de ~0,8–1 A estimado (sin ficha técnica) | Disponible |
 | 15 | ~~Alargador USB-C de panel para la 7B~~ | Descartado (2026-12-13): la 7B se actualiza por BLE y, para recuperarla, se abre la caja | — |
 | 15b | **USB-C hembra de panel, de 2 hilos, a presión** (cuerpo 14 × 6, brida 16 × 10 mm) | Entrada de carga en la trasera, soldada a la entrada del UPS | ✅ Disponible |
-| 16 | **GX16 de 4 pines** (hembra de panel + macho de cable) | Célula de carga (fase 10): E+, E−, A+, A−. Mismo agujero de 16 mm | Comprado |
+| 16 | **GX16 de 4 pines** (hembra de panel + macho de cable) | Célula de carga (fase 10): E+, E−, A+, A−. Mismo agujero de 16 mm. No usar la carcasa como cuarto hilo (contacto inestable en una señal de mV) | ⏳ **Pendiente de comprar** (2026-12-15: el que se compró resultó ser de 3 pines; mientras, el agujero queda tapado o con un GX16 de 3 pines) |
 | 17 | **Patas de goma** adhesivas Ø10 × 1–3 mm (4) + tornillos M3 × 14 (cierre) y M2.5 × 6 (UPS) | Base de la caja | Por comprar |
 | 13 | **Soldador Aneng SL108** con punta para insertos | Montaje de los insertos y soldaduras (pines del MAX31865, conector GX16) | ✅ Comprado |
 | — | Cables dupont hembra-hembra, tubo termorretráctil | Cableado del coprocesador | En la caja |
@@ -102,7 +102,7 @@ Los conectores de la fila del borde son de **2,0 mm con lengüeta de cierre (tip
 | **I2C** | HY2.0, 4 pines | **SDA 8 / SCL 9** | Enlace con el coprocesador (esclavo en **0x42**). Compartido con el táctil (GT911, 0x5D) y el expansor de E/S. **Direcciones ocupadas: 0x24 y 0x5D.** Su 3V3 no se conecta. |
 | **POWER (salida de 5 V)** | HY2.0, 2 pines | — | **Alimentación del coprocesador** (DevKitC, pin 5V) |
 | **GPIO** | HY2.0, 3 pines | **6** | Opcional: línea de "datos listos" o de despertar desde el coprocesador |
-| Batería | Conector aparte, más grande (por confirmar tipo y polaridad) | — | 18650 a través del interruptor |
+| Batería | Conector aparte, más grande (por confirmar tipo y polaridad) | — | **Sin usar con el UPS** (2026-12-16): no conectar ahí la 18650 del UPS (ver 2.4) |
 | USB-C (nativo) | — | 19 / 20 | Programación y alimentación |
 | USB-C (USB-UART) | — | — | Programación, consola y carga de la batería |
 | Ocupados por la pantalla | — | 0, 1, 2, 3, 5, 7, 10, 14, 17, 18, 21, 38–42, 45–48 | No disponibles |
@@ -168,7 +168,15 @@ Si el módulo lleva transistor (PNP tipo S8550), alimentarlo a **3V3**: a 5 V no
 | 38 | LED RGB de la placa |
 | 43, 44 | Consola UART |
 
-**Libres:** 1, 17, 18, 21, 39–42, 47 y 48.
+*6. Tensión de la batería* (2026-12-16):
+
+| Señal | → DevKitC | Posición |
+| :--- | :--- | :--- |
+| Punto medio del divisor de la 18650 (ver 2.4) | **GPIO 9** (ADC1_CH8) | J1-15 (comprobar con la serigrafía) |
+
+Tiene que ser un pin del **ADC1** (GPIO 1–10): el ADC2 no funciona con el WiFi activo. Del ADC1 solo quedaban el 8 y el 9 (el 3 es de arranque).
+
+**Libres** (2026-12-16, tras mover el I2C a los 41/40 y alimentar el MAX31865 y los encoders desde GPIO): **8, 21, 39, 47 y 48**. Ocupados fuera de las tablas anteriores: 1 (GND del MAX31865), 14 (3,3 V del MAX31865), 17 y 18 (+ de los encoders), 42 (GND del I2C), 9 (batería). **Recomendado (2026-12-17):** pasar la GND del I2C del GPIO 42 a un pin GND físico de la DevKitC; durante cada reinicio, el GPIO queda flotando unos cientos de ms. El NAU7802 (`Wire1`, fase 10) puede ir en dos de los libres: no necesita ADC.
 
 ### 2.4. Alimentación
 
@@ -183,7 +191,25 @@ Si el módulo lleva transistor (PNP tipo S8550), alimentarlo a **3V3**: a 5 V no
 - **Se descartó poner dos celdas en paralelo** (5000 mAh): exigía celdas emparejadas, igualar sus tensiones y añadir una placa de protección, y la carga a 580 mA tardaba ~9–10 h. El cambio manual es más simple y seguro.
 - Waveshare **recomienda celdas de menos de 2000 mAh.** La 18650 de 2500 mAh carga igual con el cargador de la placa, en más tiempo (~5 h). Se verificará en la fase 0 que no se calienta ni corta.
 - **Consumo estimado:** placa de 7" ~350 mA a 5 V (dato de Waveshare para la 7B); coprocesador (DevKitC) ~40–50 mA sin WiFi y ~70–100 mA de media con WiFi (menos en modem-sleep). Desde la batería, ~550–650 mA → **~3.5–4 h de uso activo por celda**, más con el brillo bajado.
-- **% de batería:** la 7B lee la tensión de la batería por su expansor de E/S, sin cableado adicional.
+- **El módulo JL-1P (placa V2125)**, visto en una foto el 2026-12-16 (las referencias de los chips no se leen):
+  - **Elevador a 5 V:** chip SOT23-6 (U3) con bobina de 22 µH y diodo SS34, el montaje típico del MT3608. Con una 18650 da en la práctica **~0,8–1 A**, menos con la celda por debajo de ~3,5 V. El panel pide ~0,45–0,5 A de media y picos de ~0,7 A: **debería bastar, pero justo. Medirlo** (decisión 1): corriente en serie en la salida con el WiFi y el brillo al máximo, y que la tensión no baje de ~4,8 V con la celda a media carga.
+  - **Cargador:** chip SOP-8 (U1), probablemente TP4056 o similar (~1 A).
+  - Serigrafía: entrada DC 5 V; salida DC 5/9/12 V (este, el de 5 V); celda de litio de 4,2 V; protección contra sobrecarga, sobredescarga y cortocircuito.
+  - **Pads:** "电池输出 +/−" (salida directa de la batería) a los lados de la bobina; "UPS输出开关" (interruptor de la salida del UPS), sin comprobar qué conmutan; "UPS输出 +/−" arriba; "输入 5V +/−" junto al USB-C.
+  - **Comprobado con el multímetro:** el − de la batería, el − de la salida de 5 V y el − del UPS son el mismo nodo (sin MOSFET de protección en el negativo).
+- **% de batería (cambio del 2026-12-16):** con el UPS, el conector de batería de la 7B queda sin usar y su expansor ya no ve la celda. **No conectar la 18650 del UPS a ese conector:** quedaría en paralelo con el cargador CS8501 de la 7B y saltándose el interruptor. Se mide con el **coprocesador**:
+  ```
+  Pad BAT+ (电池输出+) ──[R1 100 kΩ]──●──[R2 100 kΩ]── Pad BAT− (电池输出−)
+                                      ├──[100 nF]────── Pad BAT−
+                                      └──── cable ────► GPIO 9 de la DevKitC
+  ```
+  - El divisor entero va soldado en los pads del UPS, forrado con termorretráctil, y solo sale un cable. Como lleva como mucho ~2,1 V detrás de 50 kΩ, es seguro aunque se pele.
+  - Divisor 1:2: 4,2 V → 2,1 V, dentro del ADC con atenuación de 11 dB. Consume ~21 µA, despreciable aunque quede conectado con el interruptor apagado.
+  - El condensador de 100 nF estabiliza la lectura con la impedancia alta del divisor.
+  - R2 puede ir a BAT− porque es el mismo nodo que el GND del sistema (comprobado).
+  - **Antes de conectar el GPIO 9:** la tensión del punto medio debe ser la mitad de la de la celda.
+  - **Firmware (pendiente):** `analogReadMilliVolts(9)` × 2 en el coprocesador, filtrado y convertido a %, enviado al panel en el bloque de estado I2C; el panel lo muestra en la esquina y da el aviso de batería baja.
+- **% de batería (alternativa sin UPS):** la 7B lee la tensión de la batería por su expansor de E/S, sin cableado adicional.
 - **Ahorro:**
   - atenuar y apagar la pantalla por inactividad;
   - WiFi en ahorro de energía (el coprocesador envía a Home Assistant por lotes);
@@ -274,6 +300,9 @@ Si el módulo lleva transistor (PNP tipo S8550), alimentarlo a **3V3**: a 5 V no
   - **resumen de preparación** al terminar;
   - **lectura y escritura de ajustes y recetas.**
 - El protocolo se documentará en el repo (`docs/I2C_PROTOCOL.md`) para que otros puedan reutilizar el coprocesador.
+- **Byte 26 del bloque de estado (2026-12-16):** `batt20mV`, la tensión de la 18650 en pasos de 20 mV (0 = sin lectura). Antes estaba reservado; la versión del protocolo sigue siendo 1.
+- **El coprocesador no puede grabar su flash con el esclavo activo (2026-12-17).** Mientras se graba la flash se desactiva la caché: el esclavo no puede contestar y estira SCL a mitad de una lectura del panel. El maestro I2C del panel se queda bloqueado, y con él el táctil y LVGL (la pantalla se congela), hasta reiniciar el panel. Ni limpiar el bus ni quitar el dispositivo lo arreglan desde el panel: esas funciones esperan el cerrojo del bus sin límite. Por eso, antes de grabar (subida por WiFi o por BLE), el coprocesador suelta el esclavo en el hueco entre dos lecturas del panel (`i2c_release()`: espera a que empiece una lectura, deja que acabe y llama a `Wire.end()`) y no lo vuelve a activar hasta reiniciarse. Durante la subida el panel lo ve ausente.
+- **Reconexión:** tras 5 lecturas fallidas, el panel da el coprocesador por perdido y lo intenta solo cada 2 s, para no ocupar el bus del táctil. Al arrancar, si el core ve el bus ocupado, `Wire.begin` en modo esclavo falla sin avisar: el coprocesador lo reintenta hasta 25 veces y luego cada segundo.
 
 ### 3.4. Driver de la Dot (reutilizado del puente)
 
@@ -548,6 +577,17 @@ Cada fase termina con un firmware que funciona, probado con la Dot real, y con u
 - **Criterio de aceptación:**
   - actualizar cada micro sin cables en menos de 1 minuto;
   - un corte a mitad de la carga deja el firmware anterior funcionando.
+- **2026-12-17:** el coprocesador suelta su I2C justo antes de grabar, con el PIN ya comprobado (`BleOtaConfig::beforeFlash`; ver 3.3). Mientras graba, la pantalla del panel muestra "GRABANDO EL FIRMWARE..." en lugar de "SIN RESPUESTA". **Pendiente de probar** con el navegador.
+
+### Desarrollo inalámbrico del coprocesador (2026-12-17)
+Con la caja cerrada no hay USB accesible, y hasta el RC1 habrá muchas iteraciones. Para el desarrollo, el coprocesador usa **WiFi**: la placa de 7" no puede, porque no tiene RAM para WiFi y BLE a la vez.
+- **Consola por TCP** en el puerto 23. Es la misma consola del USB (todo lo que imprime sale por los dos sitios y acepta órdenes de los dos). Un cliente a la vez. [`tools/consola.ps1`](tools/consola.ps1): interactiva, o con `-Orden s -Seg 2`.
+- **Subida por WiFi** (ArduinoOTA, puerto 3232, nombre `dotcopro.local`). [`tools/subir_copro.ps1`](tools/subir_copro.ps1) compila y sube en ~15 s (`-SinCompilar` sube la última compilación; `-Dir <ip>` si mDNS no resuelve).
+- **Credenciales:** solo en la NVS de la DevKitC, nunca en el repo. Se dan por el USB: `W<red>|<clave>` (`W` sola las borra). La clave de subida se cambia con `O<clave>` (por defecto `dotpanel`). La orden `n` muestra el estado de la red.
+- **Probado (2026-12-17):** 5 subidas seguidas sin tocar el panel; en todas, el panel vuelve a ver el coprocesador solo, unos segundos después del reinicio.
+- **Pendiente:**
+  - reenviar la consola de la 7B por I2C al coprocesador;
+  - un modo de actualización por WiFi para la 7B (BLE apagado y descarga HTTP desde el PC).
 
 ### Fase 9 (opcional) — Boya inalámbrica con supercondensador
 - Segundo dispositivo del ecosistema, con su propio repo:
@@ -579,10 +619,10 @@ Todas se resuelven con pruebas físicas en la **fase 0**, salvo la 5.
 
 | # | Pregunta | Cómo se resuelve | Afecta a |
 | :---: | :--- | :--- | :--- |
-| 1 | ¿Cuánta corriente da la salida de 5 V (PH2.0) de la 7B? ¿Basta para la DevKitC con WiFi (~100 mA, picos de ~300 mA)? | Medición | Alimentación (2.4) |
+| 1 | ¿Cuánta corriente da la salida de 5 V (PH2.0) de la 7B? ¿Basta para la DevKitC con WiFi (~100 mA, picos de ~300 mA)? **Con el UPS (2026-12-16) la pregunta pasa a ser:** ¿da el JL-1P los ~0,5 A de media y ~0,7 A de pico del panel sin bajar de ~4,8 V? (estimado ~0,8–1 A) | Medición en serie en la salida del UPS | Alimentación (2.4) |
 | 2 | ~~¿Qué GPIO lleva el conector de sensor?~~ **Resuelta (2026-12-12):** el conector GPIO de la 7B lleva el **GP6** | Placa | Protocolo I2C (3.3) |
 | 3 | ~~¿El zumbador es pasivo o activo?~~ **Resuelta (2026-12-07):** pasivo | Prueba | Sonidos (4.5) |
-| 4 | ¿La 18650 de 2500 mAh carga bien con el CS8501 (Waveshare recomienda < 2000 mAh)? | Carga completa vigilando la temperatura | Alimentación (2.4) |
+| 4 | ¿La 18650 de 2500 mAh carga bien con el CS8501 (Waveshare recomienda < 2000 mAh)? **Con el UPS (2026-12-16):** la carga la hace el cargador del JL-1P (U1, ~1 A estimado); comprobar que la celda no se calienta y que el cargador corta a 4,2 V | Carga completa vigilando la temperatura | Alimentación (2.4) |
 | 5 | ¿Encoders a la derecha o debajo de la pantalla? | Maqueta impresa | Caja (2.5) |
 
 ### Decisiones tomadas
@@ -599,6 +639,8 @@ Todas se resuelven con pruebas físicas en la **fase 0**, salvo la 5.
 | 2026-11-22 | **Se confirma el coprocesador** (se valoró hacerlo todo con la placa de 7" y se descarta) | La CPU de la 7B aguantaría la PT100 y los mandos, pero solo deja libres el I2C y el GPIO 6: el MAX31865 (SPI) obligaría a un apaño con la ranura microSD o a cambiar a termopar. Además, el WiFi para Home Assistant no cabe con holgura junto al BLE en los 92 KB de RAM interna libres. El usuario quiere un panel completo y único para los amantes del café, con Home Assistant incluido. |
 | 2026-11-22 | **Tres modos de uso: ESPRESSO, POUR OVER y WENDOUGEE, más AJUSTES** (menú con botones grandes) | Petición del usuario. WENDOUGEE es el puente integrado (adelanta la fase 8): el panel se anuncia como BooKoo y muestra la preparación mientras la máquina la controla. En ESPRESSO y POUR OVER el anuncio BooKoo se apaga. Implementado en `firmware/dot_panel` v0.1.0. |
 | 2026-12-14 | **Cuatro modos: ESPRESSO, POUR OVER, AEROPRESS y WENDOUGEE**, con las guías del núcleo (`core::PourGuide` y `core::EspGuide`, las mismas del OLED). Al acabar un pour-over, la ratio grande es la de la receta (agua vertida / café) | Las guías ya estaban probadas en el OLED; el panel solo las dibuja. La ratio agua / café es la que se compara con la receta (1:18), no la de la bebida. Una preparación sin agua vertida (server quitado, tara a destiempo) no se guarda: se vio una con -267,5 g de agua. |
+| 2026-12-16 | **Tensión de la batería medida por el coprocesador:** divisor 100 kΩ / 100 kΩ con 100 nF soldado en los pads "电池输出 +/−" del UPS JL-1P, al **GPIO 9** (ADC1) de la DevKitC (sustituye a la lectura por el expansor de la 7B) | Con el UPS, el conector de batería de la 7B queda sin usar y su expansor no ve la celda; conectarla ahí la pondría en paralelo con el cargador CS8501. El ADC2 no funciona con el WiFi, y del ADC1 solo quedaban libres el 8 y el 9. El − de la batería y el de la salida son el mismo nodo (medido), así que el divisor va entero en los pads del UPS y solo sale un cable. |
+| 2026-12-17 | **Desarrollo inalámbrico del coprocesador por WiFi** (consola TCP y subida ArduinoOTA). **Antes de grabar su flash, el coprocesador suelta el esclavo I2C** hasta reiniciarse | Con la caja cerrada no hay USB, y hacen falta muchas iteraciones rápidas. Grabar la flash con el esclavo activo bloqueaba el maestro I2C del panel (táctil y pantalla incluidos) hasta reiniciarlo. Se descartó por pruebas: no era el reinicio en sí (sin subida, el panel se recupera), ni la WiFi al arrancar, ni la masa del I2C por GPIO (aunque conviene pasarla a un GND físico). |
 | 2026-11-22 | **Actualización OTA por BLE para los dos micros**, desde una página web con Web Bluetooth (Chrome en PC o Android) | Petición del usuario. No requiere app ni credenciales WiFi. Ambos ESP32-S3 tienen radio BLE y tablas de particiones con dos ranuras de aplicación (OTA). En la placa de 7", un "modo actualización" corta la Dot y la máquina durante la carga. Pendiente de implementar. |
 | 2026-11-23 | **Con la Dot: MTU 247 negociado tras suscribirse, lectura de varias tramas por notificación, sin secuencia de inicio, un sondeo de batería cada 25 s y tara solo por software** (sustituye al trato heredado de de1app: 12 comandos de inicio, sondeo cada 10 s y tara física) | La Dot envía una notificación cada 100 ms desde una cola; con MTU 23 cada respuesta o aviso de batería añadía 100 ms de retraso permanente, hasta ~2,4 s. Con MTU grande la Dot junta tramas y la vacía: retraso medido ~0,1 s estable. Detalle, mediciones y método en [`docs/DOT_COLA_BLE.md`](docs/DOT_COLA_BLE.md). |
 | 2026-11-22 | **Pool de memoria de LVGL (128 KB) en PSRAM** (`LV_MEM_POOL_ALLOC` en `lv_conf.h`) | Con el pool en la RAM interna, NimBLE no arrancaba por falta de memoria. En PSRAM quedan ~105 KB internos libres con el BLE activo, y el refresco no empeora (12–30 ms). |
@@ -633,6 +675,7 @@ Todas se resuelven con pruebas físicas en la **fase 0**, salvo la 5.
 | Desplazamiento o parpadeo de la imagen RGB por la competencia por la PSRAM | Bounce buffers; WiFi fuera de la S3; sin escrituras en la flash de la S3 durante el uso. Criterio explícito en la fase 1. |
 | Choque de direcciones I2C con el táctil y el expansor | El coprocesador usa 0x42; en la 7B solo están ocupadas 0x24 y 0x5D. Se confirma con un escáner I2C en la fase 0. |
 | Pérdida de pasos de los encoders | Conteo por hardware (PCNT) en el coprocesador; pasos acumulados hasta que la placa de 7" los lee. |
+| Un esclavo I2C que se queda mudo a mitad de una lectura (grabando la flash, cuelgue) bloquea el maestro del panel, y con él el táctil y la pantalla | El coprocesador suelta el bus antes de cualquier grabación (3.3). Si un cuelgue lo provoca igualmente, solo lo arregla reiniciar el panel. Mejora posible: que el panel detecte el bloqueo y reinicie su periférico I2C a bajo nivel. |
 | Respuesta lenta del esclavo I2C del ESP32 mientras el WiFi está activo | Bloque de estado precargado con `slaveWrite`; la tarea de tiempo real en el núcleo 1 y el WiFi en el 0. Se mide en la fase 0. |
 | Corriente insuficiente para el coprocesador desde la salida de 5 V de la placa | Medir en la fase 0. Si no basta, alimentarlo desde el conector de batería con un pequeño elevador a 5 V, o reducir su consumo (WiFi en modem-sleep). |
 | Autonomía corta (~3.5–4 h activas por celda) | Batería intercambiable con repuesto cargado; brillo regulable, atenuado, apagado y reposo profundo; envíos a Home Assistant por lotes. |

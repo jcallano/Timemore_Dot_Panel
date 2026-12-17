@@ -192,6 +192,22 @@ static char cache_f[24], cache_T[24], cache_tgt[24], cache_dot[8], cache_app[8];
 static char cache_temp[24];   // la temperatura de la PT100 (coprocesador)
 static uint32_t cur_temp_col = 0;
 static uint32_t cur_alert = C_BLACK, cur_dot_col = 0, cur_app_col = 0;
+// Baterías (Bebas 56, ~6 mm; ocultas sin lectura):
+//  - la del panel (18650, la mide el coprocesador): icono de pila + %, arriba a la derecha (diseño A) o en la
+//    fila de estado (diseño B);
+//  - la de la Dot (su aviso de cada ~30 s): % justo detrás de "DOT".
+static lv_obj_t *lbl_bat, *lbl_dotbat, *bat_icon, *bat_body, *bat_nub, *bat_fill;
+static char cache_bat[8], cache_dotbat[8];
+static uint32_t cur_bat_col = 0, cur_dotbat_col = 0;
+static int cur_fill_w = -1;
+static core::Battery g_bat;
+static bool g_bat_low_warned = false;
+static constexpr uint8_t BAT_LOW_PCT = 10, BAT_LOW_REARM_PCT = 15, BAT_WARN_PCT = 25;
+static constexpr int BAT_W = 102;   // "100%" en Bebas 56: 3 × 22,4 + 33 px
+// Icono de pila: cuerpo con borde de 2 px, borne a la derecha y relleno proporcional al %
+static constexpr int BI_W = 34, BI_H = 20, BI_NUB_W = 3, BI_NUB_H = 8, BI_IN = 4;
+// La tinta de las mayúsculas de Bebas 56 va de y+12 a y+51 (línea 62, base 11, altura 39)
+static constexpr int CAP56_TOP = 12, CAP56_H = 39;
 
 static Seg seg_w, seg_t, seg_r;   // tipo en ui_types.h
 
@@ -1356,6 +1372,54 @@ static void update_target_label() {
   set_text(lbl_tgt, cache_tgt, sizeof(cache_tgt), b);
 }
 
+// Batería: % de la celda con su color (blanco, ámbar por debajo del 25 %, rojo por debajo del 10 %) y tres
+// pitidos graves una vez al bajar del 10 % (se rearma al pasar del 15 %, al cargar). Sin lectura (USB sin
+// celda, interruptor abierto, sin coprocesador) se oculta.
+static uint32_t bat_color(uint8_t p) { return p <= BAT_LOW_PCT ? C_RED : p <= BAT_WARN_PCT ? C_AMBER : C_WHITE; }
+
+static void update_battery() {
+  // Panel
+  CoproInfo ci;
+  copro_info(&ci);
+  const bool has = ci.present && ci.batt20mV;
+  show_obj(lbl_bat, has);
+  show_obj(bat_icon, has);
+  if (!has) {
+    g_bat.reset();
+  } else {
+    g_bat.feed(copro::battVolts(ci.batt20mV), false);
+    const uint8_t p = g_bat.percent();
+    const uint32_t col = bat_color(p);
+    if (col != cur_bat_col) {
+      cur_bat_col = col;
+      lv_obj_set_style_text_color(lbl_bat, lv_color_hex(col), 0);
+      lv_obj_set_style_border_color(bat_body, lv_color_hex(col), 0);
+      lv_obj_set_style_bg_color(bat_nub, lv_color_hex(col), 0);
+      lv_obj_set_style_bg_color(bat_fill, lv_color_hex(col), 0);
+    }
+    const int full = BI_W - 2 * BI_IN;
+    const int fw = p ? (p * full + 99) / 100 : 0;   // un % basta para ver algo
+    if (fw != cur_fill_w) { cur_fill_w = fw; lv_obj_set_width(bat_fill, fw ? fw : 1); show_obj(bat_fill, fw > 0); }
+    char b[8];
+    snprintf(b, sizeof(b), "%u%%", p);
+    set_text(lbl_bat, cache_bat, sizeof(cache_bat), b);
+    if (p <= BAT_LOW_PCT && !g_bat_low_warned) { g_bat_low_warned = true; copro_beep(copro::BEEP_LOW); }
+    else if (p >= BAT_LOW_REARM_PCT) g_bat_low_warned = false;
+  }
+
+  // Dot
+  const bool dk = bridge_scale_battery_known() && !g_sim && !g_msim;
+  show_obj(lbl_dotbat, dk);
+  if (dk) {
+    const uint8_t p = bridge_scale_battery();
+    const uint32_t col = bat_color(p);
+    if (col != cur_dotbat_col) { cur_dotbat_col = col; lv_obj_set_style_text_color(lbl_dotbat, lv_color_hex(col), 0); }
+    char b[8];
+    snprintf(b, sizeof(b), "%u%%", p);
+    set_text(lbl_dotbat, cache_dotbat, sizeof(cache_dotbat), b);
+  }
+}
+
 // Estado de la Dot y de la Wendougee (texto con color)
 static void update_status() {
   uint32_t dc = bridge_scale_connected() ? C_GREEN : bridge_scale_released() ? C_RED : C_AMBER;
@@ -1370,6 +1434,7 @@ static void update_status() {
   } else {
     lv_obj_add_flag(lbl_app, LV_OBJ_FLAG_HIDDEN);
   }
+  update_battery();
 }
 
 // ================================================================ datos: una muestra nueva
@@ -1572,8 +1637,20 @@ static void apply_layout() {
     place(lbl_tgt, &font_bebas_96, 632, 206, 378);
     cv_h = CV_H_A;
     lv_obj_set_pos(canvas, CV_X, CV_Y_A);
-    lv_obj_set_pos(lbl_dot, 770, 306);
-    lv_obj_set_pos(lbl_app, 890, 306);
+    // Fila de estado entre la gráfica y los botones (746..1010): "DOT" 65 px, su batería "100%" 100 px y
+    // "WEN" 75 px: 264 px en el peor caso
+    lv_obj_set_pos(lbl_dot, 748, 306);
+    lv_obj_set_pos(lbl_dotbat, 748 + 65 + 8, 306);
+    lv_obj_set_pos(lbl_app, 748 + 65 + 8 + BAT_W + 8, 306);
+    // Batería del panel en la esquina de arriba a la derecha (icono + "100%" = 37 + 6 + 100 px); el rótulo
+    // "RATIO 1:" (140 px) se corre hacia "TIEMPO" (tinta hasta ~594) para no leerse pegado a la batería
+    // ("RATIO 1: 100%"): queda a medio camino, ~64 px de cada lado
+    lv_obj_set_style_text_align(cap_r, LV_TEXT_ALIGN_LEFT, 0);
+    lv_obj_set_width(cap_r, 150);
+    lv_obj_set_x(cap_r, 658);
+    lv_obj_set_pos(lbl_bat, 1010 - BAT_W, 6);
+    lv_obj_set_pos(bat_icon, 1010 - BAT_W - 6 - BI_W - BI_NUB_W, 6 + CAP56_TOP + (CAP56_H - BI_H) / 2);
+    lv_obj_set_width(lbl_dbg, 486);
   } else {
     lv_obj_add_flag(cap_t, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(cap_r, LV_OBJ_FLAG_HIDDEN);
@@ -1586,8 +1663,24 @@ static void apply_layout() {
     place(lbl_tgt, &font_bebas_96, 632, 296, 378);
     cv_h = CV_H_B;
     lv_obj_set_pos(canvas, CV_X, CV_Y_B);
-    lv_obj_set_pos(lbl_dot, CV_X + CV_W - 230, CV_Y_B + 8);
-    lv_obj_set_pos(lbl_app, CV_X + CV_W - 110, CV_Y_B + 8);
+    // Batería del panel arriba, al final de la columna del peso (14..614): el rótulo pasa a la izquierda y se
+    // corta antes de la pila
+    {
+      const int xb = 614 - BAT_W, xi = xb - 6 - BI_W - BI_NUB_W;
+      lv_obj_set_style_text_align(cap_w, LV_TEXT_ALIGN_LEFT, 0);
+      lv_obj_set_width(cap_w, xi - 10 - 14);
+      lv_obj_set_pos(lbl_bat, xb, 6);
+      lv_obj_set_pos(bat_icon, xi, 6 + CAP56_TOP + (CAP56_H - BI_H) / 2);
+    }
+    // Fila de estado sobre la gráfica, pegada a su borde derecho (740): "DOT" 66, su batería "100%" 102 y
+    // "WEN" 76 px; a la izquierda, la línea de diagnóstico
+    {
+      const int y = CV_Y_B + 8, xw = CV_X + CV_W - 2 - 76, xp = xw - 6 - BAT_W, xd = xp - 4 - 66;
+      lv_obj_set_pos(lbl_dot, xd, y);
+      lv_obj_set_pos(lbl_dotbat, xp, y);
+      lv_obj_set_pos(lbl_app, xw, y);
+      lv_obj_set_width(lbl_dbg, xd - 8 - (CV_X + 4));
+    }
   }
   lv_canvas_set_buffer(canvas, cbuf, CV_W, cv_h, LV_IMG_CF_TRUE_COLOR);
   lv_obj_set_size(canvas, CV_W, cv_h);   // tamano fijo (evita el mosaico de lv_img)
@@ -1794,9 +1887,29 @@ static void build_main() {
 
   lbl_dot = mk_label(scr_main, &font_bebas_56, C_AMBER, "DOT");
   lbl_app = mk_label(scr_main, &font_bebas_56, C_AMBER, "WEN");
+  for (lv_obj_t **l : {&lbl_bat, &lbl_dotbat}) {
+    *l = mk_label(scr_main, &font_bebas_56, C_WHITE, "");
+    lv_label_set_long_mode(*l, LV_LABEL_LONG_CLIP);
+    lv_obj_set_width(*l, BAT_W);
+    lv_obj_set_style_text_align(*l, LV_TEXT_ALIGN_LEFT, 0);
+    lv_obj_add_flag(*l, LV_OBJ_FLAG_HIDDEN);
+  }
+  // Icono de pila de la batería del panel
+  bat_icon = mk_rect(scr_main, 0, 0, BI_W + BI_NUB_W, BI_H);
+  lv_obj_set_style_bg_opa(bat_icon, LV_OPA_TRANSP, 0);
+  bat_body = mk_rect(bat_icon, 0, 0, BI_W, BI_H);
+  lv_obj_set_style_bg_opa(bat_body, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_border_width(bat_body, 2, 0);
+  lv_obj_set_style_border_color(bat_body, lv_color_hex(C_WHITE), 0);
+  lv_obj_set_style_radius(bat_body, 3, 0);
+  bat_nub = mk_rect(bat_icon, BI_W, (BI_H - BI_NUB_H) / 2, BI_NUB_W, BI_NUB_H);
+  lv_obj_set_style_bg_color(bat_nub, lv_color_hex(C_WHITE), 0);
+  bat_fill = mk_rect(bat_icon, BI_IN, BI_IN, BI_W - 2 * BI_IN, BI_H - 2 * BI_IN);
+  lv_obj_set_style_bg_color(bat_fill, lv_color_hex(C_WHITE), 0);
+  lv_obj_add_flag(bat_icon, LV_OBJ_FLAG_HIDDEN);
   lbl_dbg = mk_label(scr_main, &font_bebas_56, C_YELLOW, "");
   lv_label_set_long_mode(lbl_dbg, LV_LABEL_LONG_CLIP);
-  lv_obj_set_width(lbl_dbg, 486);   // deja sitio al estado DOT/WEN en el diseno B
+  lv_obj_set_width(lbl_dbg, 486);   // en el diseno B, apply_layout() la acorta para dejar sitio a la fila de estado
   lv_obj_set_style_bg_color(lbl_dbg, lv_color_hex(C_BLACK), 0);
   lv_obj_set_style_bg_opa(lbl_dbg, LV_OPA_50, 0);
 
@@ -2131,6 +2244,7 @@ static lv_obj_t *lbl_ota_pin, *lbl_ota_state, *bar_ota;
 static lv_obj_t *lbl_otac_pin, *lbl_otac_state, *lbl_upd_info;
 static lv_timer_t *otac_timer = NULL;
 static uint8_t otac_session = 0;
+static bool otac_seen_link = false;   // el navegador llegó a conectar: si luego no responde, está grabando
 static uint32_t otac_t0 = 0;
 static char otac_pin[8];
 
@@ -2151,7 +2265,10 @@ static void otac_refresh(lv_timer_t *) {
   CoproInfo i;
   copro_info(&i);
   const char *t;
-  if (!i.present) t = "#FFA000 SIN RESPUESTA DEL COPROCESADOR#";
+  if (i.present && (i.flags & copro::F_OTA_LINK)) otac_seen_link = true;
+  // Al empezar a grabar, el coprocesador suelta el I2C (no puede atenderlo) hasta reiniciarse
+  if (!i.present && otac_seen_link) t = "#00E5FF GRABANDO EL FIRMWARE...#";
+  else if (!i.present) t = "#FFA000 SIN RESPUESTA DEL COPROCESADOR#";
   else if (i.flags & copro::F_OTA_LINK) t = "#00E5FF NAVEGADOR CONECTADO: RECIBIENDO#";
   else if (i.flags & copro::F_OTA) t = "ESPERANDO AL NAVEGADOR";
   else if (i.session != otac_session) t = "#00C853 EL COPROCESADOR HA REINICIADO#";
@@ -2167,6 +2284,7 @@ static void upd_copro_cb(lv_event_t *) {
   if (!i.present) { lv_label_set_text(lbl_upd_info, "#FF1744 SIN COPROCESADOR#"); return; }
   new_pin(otac_pin);
   otac_session = i.session;
+  otac_seen_link = false;
   otac_t0 = millis();
   copro_ota(otac_pin);
   lv_label_set_text(lbl_otac_pin, otac_pin);
@@ -2341,7 +2459,8 @@ static bool chk_ok_overlap(lv_obj_t *a, lv_obj_t *b) {
   for (lv_obj_t *f : frame) if (a == f || b == f) return true;
   if (a == canvas || b == canvas) {
     lv_obj_t *o = (a == canvas) ? b : a;
-    return o == lbl_dot || o == lbl_app || o == lbl_dbg || o == lbl_guide;
+    return o == lbl_dot || o == lbl_app || o == lbl_bat || o == lbl_dotbat || o == bat_icon || o == lbl_dbg ||
+           o == lbl_guide;
   }
   return false;
 }
@@ -2382,7 +2501,10 @@ static void check_all() {
       cfg.layout = lay; cfg.mode = m; cfg.debug = 1;
       update_captions(); apply_layout(); update_status();
       lv_obj_clear_flag(lbl_app, LV_OBJ_FLAG_HIDDEN);
-      lv_label_set_text(lbl_dbg, "LAT 999 REFR 999 RAM 999K");
+      lv_label_set_text(lbl_dbg, "LAT999 REF999 RAM999K");
+      // las dos baterías en su peor caso
+      show_obj(lbl_bat, true); show_obj(bat_icon, true); show_obj(lbl_dotbat, true);
+      lv_label_set_text(lbl_bat, "100%"); lv_label_set_text(lbl_dotbat, "100%");
       lv_label_set_text(lbl_flow, "-12.5 G/S");
       lv_label_set_text(lbl_temp, "100.0\xC2\xB0" "C");
       lv_label_set_text(lbl_tgt, m == M_POUR ? "BLOOM 150G" : "OBJ 99.9");
@@ -2499,7 +2621,9 @@ static void check_all() {
   lv_label_set_text(lbl_upd_info, "");
   // Restaurar
   cfg = saved;
-  cache_f[0] = cache_T[0] = cache_tgt[0] = cache_dot[0] = cache_app[0] = 0;
+  cache_f[0] = cache_T[0] = cache_tgt[0] = cache_dot[0] = cache_app[0] = cache_bat[0] = cache_dotbat[0] = 0;
+  cur_bat_col = cur_dotbat_col = 0;
+  cur_fill_w = -1;
   cache_temp[0] = 0;   // temp_refresh() la vuelve a escribir con su color
   cur_temp_col = 0;
   lv_label_set_text(lbl_temp, "--.-\xC2\xB0" "C");
@@ -2613,6 +2737,9 @@ void loop() {
                     i.present ? "PRESENTE" : "ausente", i.flags, (unsigned long)i.reads, (unsigned long)i.badCrc,
                     (unsigned long)i.nacks, (unsigned long)i.maxReadUs, g_temp.valid(millis()) ? "bien" : "sin lectura",
                     i.rtdRaw, i.probeFault);
+      if (i.batt20mV) Serial.printf("[COP] bateria %.2f V -> %u %% (filtrada %.2f V)\n", copro::battVolts(i.batt20mV),
+                                    g_bat.percent(), g_bat.volts());
+      else            Serial.println("[COP] bateria: sin lectura (sin celda, interruptor abierto o USB)");
     }
     else if (c == 'K') {                     // traza de los encoders
       static bool tr = false;
@@ -2767,7 +2894,7 @@ void loop() {
     unsigned heap = heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024;
     if (cfg.debug && lvgl_port_lock(50)) {
       char b[64];
-      snprintf(b, sizeof(b), "LAT %u REFR %u RAM %uK", lat, c ? (unsigned)(s / c) : 0, heap);
+      snprintf(b, sizeof(b), "LAT%u REF%u RAM%uK", lat, c ? (unsigned)(s / c) : 0, heap);   // corto: cabe junto a DOT en el diseño B
       lv_label_set_text(lbl_dbg, b);
       lvgl_port_unlock();
     }
