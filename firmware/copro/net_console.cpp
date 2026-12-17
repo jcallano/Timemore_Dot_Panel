@@ -64,7 +64,7 @@ void ota_setup() {
 // ---------------------------------------------------------------- consola
 void Console::begin() {
   if (!g_lock) g_lock = xSemaphoreCreateRecursiveMutex();
-  if (!g_pOut) g_pOut = xStreamBufferCreate(8192, 1);
+  if (!g_pOut) g_pOut = xStreamBufferCreate(16384, 1);   // la captura de pantalla llega a ~23 KB/s
   if (!g_pIn)  g_pIn  = xStreamBufferCreate(512, 1);
 }
 
@@ -122,18 +122,24 @@ static void panel_console_loop() {
   const bool on = g_pclient && g_pclient.connected();
   if (on != g_pOn) {
     g_pOn = on;
+    // Sin modem-sleep mientras hay PC: con él, el envío por TCP va a saltos y la captura de pantalla
+    // (orden P del panel) desborda el buffer.
+    WiFi.setSleep(!on);
     if (!on) Con.println("[NET] consola del panel desconectada");
   }
   if (!on) return;
-  uint8_t b[512];
+  uint8_t b[1024];
   int n = g_pclient.available();
   if (n > 0) {
     const size_t room = xStreamBufferSpacesAvailable(g_pIn);
     n = g_pclient.read(b, min((size_t)n, min(room, sizeof(b))));
     if (n > 0) xStreamBufferSend(g_pIn, b, n, 0);
   }
-  const size_t out = xStreamBufferReceive(g_pOut, b, sizeof(b), 0);
-  if (out && g_pclient.write(b, out) != out) g_pclient.stop();   // un PC que no lee no frena nada
+  for (int i = 0; i < 16; i++) {   // hasta 16 KB por vuelta: vacía el buffer aunque loop() vaya lento
+    const size_t out = xStreamBufferReceive(g_pOut, b, sizeof(b), 0);
+    if (!out) break;
+    if (g_pclient.write(b, out) != out) { g_pclient.stop(); break; }   // un PC que no lee no frena nada
+  }
 }
 
 // ---------------------------------------------------------------- red

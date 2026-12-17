@@ -53,6 +53,10 @@ bool attach() {
 // hay uno; con PC, en cada ciclo manda hasta CON_CHUNKS trozos de salida (~5,8 KB/s) y recoge lo tecleado.
 constexpr uint32_t CON_POLL_MS = 250;
 constexpr int CON_CHUNKS       = 4;
+// Con mucho pendiente (la captura de pantalla, orden P) se mandan más trozos por ciclo: ~23 KB/s. Cada trozo
+// ocupa el bus del táctil ~1 ms; en una captura el táctil va lento unos segundos.
+constexpr int CON_CHUNKS_FAST  = 16;
+constexpr size_t CON_FAST_FROM = 1024;
 
 void console_exchange() {
   static uint32_t last = 0;
@@ -60,7 +64,8 @@ void console_exchange() {
   last = millis();
   uint8_t chunk[copro::CMD_PAYLOAD];
   uint8_t frame[copro::CMD_MAX];
-  for (int i = 0; i < CON_CHUNKS; i++) {
+  const int chunks = Con.pendingOut() >= CON_FAST_FROM ? CON_CHUNKS_FAST : CON_CHUNKS;
+  for (int i = 0; i < chunks; i++) {
     const size_t n = Con.remote() ? Con.takeOut(chunk, sizeof(chunk)) : 0;
     const size_t len = copro::buildCommand(copro::CMD_CON, chunk, (uint8_t)n, frame, sizeof(frame));
     if (!len || i2c_master_transmit(g_dev, frame, len, TIMEOUT_MS) != ESP_OK) return;

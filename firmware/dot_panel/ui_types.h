@@ -11,6 +11,7 @@
 #define DIG_N 13
 struct DigSet {
   const lv_font_t *font;
+  int top;                 // primera fila de la línea que guardan las imágenes (0 si no se recortan)
   lv_img_dsc_t img[DIG_N];
 };
 struct Seg {

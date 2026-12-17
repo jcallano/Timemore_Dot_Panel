@@ -26,7 +26,7 @@ size_t PanelConsole::write(uint8_t c) { return write(&c, 1); }
 
 size_t PanelConsole::write(const uint8_t *buf, size_t n) {
   Serial.write(buf, n);
-  if (remote_ && g_out) {
+  if (remote_ && !raw_ && g_out) {
     portENTER_CRITICAL(&g_mux);
     for (size_t i = 0; i < n && g_outLen < OUT_SIZE; i++, g_outLen++)   // lleno: lo que no cabe se pierde
       g_out[(g_outHead + g_outLen) % OUT_SIZE] = buf[i];
@@ -61,6 +61,21 @@ int PanelConsole::peek() {
 }
 
 void PanelConsole::flush() { Serial.flush(); }
+
+bool PanelConsole::sendRaw(const uint8_t *buf, size_t n, uint32_t timeoutMs) {
+  const uint32_t t0 = millis();
+  while (n) {
+    if (!remote_ || !g_out || millis() - t0 > timeoutMs) return false;
+    portENTER_CRITICAL(&g_mux);
+    size_t k = 0;
+    for (; k < n && g_outLen < OUT_SIZE; k++, g_outLen++) g_out[(g_outHead + g_outLen) % OUT_SIZE] = buf[k];
+    portEXIT_CRITICAL(&g_mux);
+    buf += k;
+    n -= k;
+    if (n) vTaskDelay(pdMS_TO_TICKS(5));   // lleno: espera a que el enlace lo mande
+  }
+  return true;
+}
 
 size_t PanelConsole::takeOut(uint8_t *dst, size_t max) {
   portENTER_CRITICAL(&g_mux);

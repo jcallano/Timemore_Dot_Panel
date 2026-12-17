@@ -591,6 +591,11 @@ void setup() {
   gpio_set_drive_capability((gpio_num_t)MAX_GND, GPIO_DRIVE_CAP_3);
   pinMode(MAX_VCC, OUTPUT); digitalWrite(MAX_VCC, HIGH);
   gpio_set_drive_capability((gpio_num_t)MAX_VCC, GPIO_DRIVE_CAP_3);
+  // 2026-12-17: con el USB enchufado a un PC que no lee el puerto, cada escritura esperaba hasta 2 s
+  // (20 x 100 ms) con la consola bloqueada, y el bucle (consola WiFi, subida) se paraba. Ahora, si el
+  // buffer se llena, se descarta el texto sin esperar; el buffer grande evita perderlo con el puerto abierto.
+  Serial.setTxBufferSize(4096);
+  Serial.setTxTimeoutMs(0);
   Serial.begin(115200);
   Con.begin();
   const uint32_t t0 = millis();

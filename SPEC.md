@@ -333,7 +333,8 @@ Validado en hardware el 2026-11-07. Se basa en las tramas de de1app, [PR #345](h
 | Gráfica | `lv_canvas` propio, de **tamaño fijo**, que dibuja solo el segmento nuevo | `lv_chart` se redibuja entero en cada punto. Sin tamaño fijo, el canvas crecía con sus hijos y `lv_img` repetía la imagen en mosaico: aparecía una gráfica fantasma |
 | Avisos por color | **Marco** de 14 px en lugar del fondo completo | Repintar los 614.400 px de la pantalla costaba 200–250 ms |
 | Secundarios (caudal, temperatura) | Se actualizan a ~3 Hz | A 10 Hz el ruido los hace ilegibles y cuestan redibujos |
-| Temporización | Refresco de LVGL cada 15 ms y espera mínima de su tarea de 5 ms | Menos espera entre que llega el dato y se dibuja |
+| Temporización | Refresco de LVGL cada **10 ms** (antes 15; cambiado el 2026-12-17) y espera mínima de su tarea de 5 ms | Menos espera entre que llega el dato y se dibuja. A 10 ms no aparecen rayas (comprobado a la vista con la Dot real) |
+| Caudal | **Por dígitos** desde el 2026-12-17, como los números grandes: imágenes de Bebas 96 px **recortadas a la altura de la tinta** (sin recortar, las celdas de 107 px pisaban el peso) y la unidad " G/S" en una etiqueta aparte; los textos que no son números (el bloom del pour over) vuelven a la etiqueta normal | El caudal como etiqueta se redibujaba entero en cada cambio: era el mayor coste del refresco tras el peso |
 | Memoria de LVGL | Pool de 128 KB **en PSRAM** (`LV_MEM_POOL_ALLOC`); el buffer de dibujo sigue en SRAM | Deja la RAM interna al BLE: con la interfaz completa y el puente activo quedan ~105 KB libres |
 
 **Resultado medido:**
@@ -349,11 +350,19 @@ Validado en hardware el 2026-11-07. Se basa en las tramas de de1app, [PR #345](h
 - de la acción física a la pantalla, ~0,3 s en total, casi todo en la propia Dot (ver [`docs/DOT_COLA_BLE.md`](docs/DOT_COLA_BLE.md));
 - sin rayas ni parpadeo; 103 KB de RAM interna libres con el BLE activo.
 
+**Medido el 2026-12-17 con la Dot y la Wendougee conectadas (vertiendo agua):**
+- La medida anterior tenía un fallo: contaba también las muestras que no cambiaban el número. Ahora se mide solo cuando cambia el peso grande.
+- Con el refresco cada 15 ms: ~55 ms de media (picos de ~115 ms). Cada 10 ms: 33–39 ms (picos de 54–67 ms). Con el caudal por dígitos: **25–32 ms de media** (picos de 36–62 ms).
+- Refresco de 13–20 ms y 19–29 mil px. Lo que queda son los dígitos del peso y del ratio (~14 mil px cada uno).
+- Orden `Z` de la consola: lista las zonas que se redibujan en los 40 refrescos siguientes.
+- Mejora posible, sin hacer: la unidad " G/S" se mueve cuando el caudal pasa de 1 a 2 cifras (~32 mil px ese refresco); con una posición fija no se movería.
+- RAM interna libre con las dos básculas conectadas: **57–59 KB**, estable. Pasar los mempools de NimBLE a PSRAM (`CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL`) no ganó nada: el consumo del BLE es casi todo del controlador y de las pilas de sus tareas. Se quitó.
+
 **Regla aprendida:** el límite del panel es el **ancho de banda de la PSRAM**, compartido con la lectura del bounce buffer. Cualquier cambio que concentre o duplique accesos a la PSRAM (forzar refrescos o copiar desde otro núcleo) produce rayas o parpadeo, aunque mejore los tiempos.
 
 **Observado el 2026-12-12 (sin resolver):** tras cambios rápidos de paso en el pour-over (encoder), rayas cortas **fijas** en el panel a la izquierda y bajo algunos textos, que **no estaban en el framebuffer** (volcado limpio) y no se borraban repintando toda la pantalla (orden `I`). Con la siguiente compilación (solo órdenes de diagnóstico nuevas) dejó de ocurrir: intermitente, quizá sensible a la disposición en memoria o a la temporización. Si vuelve: no tocar nada y mandar `W` (vuelca la caché del framebuffer a la PSRAM). Si se borran, el dato viejo estaba en la PSRAM y hay que volcar la caché tras cada copia; si no, ampliar el bounce buffer y espaciar los redibujados.
 
-**Herramienta:** el firmware vuelca el framebuffer por el puerto serie (comandos `d`/`D`) y [`tools/fbdump.ps1`](tools/fbdump.ps1) lo convierte a PNG. Sirve para distinguir los fallos de dibujo de los del panel.
+**Herramienta:** el firmware vuelca el framebuffer por el puerto serie (comandos `d`/`D`) y [`tools/fbdump.ps1`](tools/fbdump.ps1) lo convierte a PNG. Sirve para distinguir los fallos de dibujo de los del panel. Sin cable, la orden `P` y [`tools/captura.ps1`](tools/captura.ps1) la sacan por WiFi (ver "Desarrollo inalámbrico").
 
 ---
 
@@ -585,7 +594,14 @@ Con la caja cerrada no hay USB accesible, y hasta el RC1 habrá muchas iteracion
 - **Subida por WiFi** (ArduinoOTA, puerto 3232, nombre `dotcopro.local`). [`tools/subir_copro.ps1`](tools/subir_copro.ps1) compila y sube en ~15 s (`-SinCompilar` sube la última compilación; `-Dir <ip>` si mDNS no resuelve).
 - **Credenciales:** solo en la NVS de la DevKitC, nunca en el repo. Se dan por el USB: `W<red>|<clave>` (`W` sola las borra). La clave de subida se cambia con `O<clave>` (por defecto `dotpanel`). La orden `n` muestra el estado de la red.
 - **Probado (2026-12-17):** 5 subidas seguidas sin tocar el panel; en todas, el panel vuelve a ver el coprocesador solo, unos segundos después del reinicio.
-- **Consola del panel a través del coprocesador (2026-12-17):** el panel manda su consola por I2C (orden `CMD_CON`) y el coprocesador la saca por el puerto **2323** (`tools/consola.ps1 -Panel`). Las órdenes del PC hacen el camino contrario. Probado por WiFi con `k` y con los autotests `T` (168 OK). La captura de pantalla (`D`) sigue saliendo solo por el USB. Detalle en `docs/I2C_PROTOCOL.md`.
+- **Consola del panel a través del coprocesador (2026-12-17):** el panel manda su consola por I2C (orden `CMD_CON`) y el coprocesador la saca por el puerto **2323** (`tools/consola.ps1 -Panel`). Las órdenes del PC hacen el camino contrario. Probado por WiFi con `k` y con los autotests `T` (168 OK). La captura sin comprimir (`D`) sigue saliendo solo por el USB. Detalle en `docs/I2C_PROTOCOL.md`.
+- **Captura de pantalla por WiFi (2026-12-17)**, para la documentación: [`tools/captura.ps1`](tools/captura.ps1) `-Nombre e06_shot` la guarda en `docs/img/pantallas/`.
+  - El script manda la orden `P` por la consola del panel (puerto 2323).
+  - El panel copia el framebuffer con LVGL parado (una imagen de un solo instante) y lo comprime en RLE: trozos de [n][píxel RGB565]. La interfaz es casi toda negra, así que la pantalla completa ocupa ~95 KB en vez de 1,2 MB.
+  - El envío va por I2C a través del coprocesador. Mientras dura, la consola normal sale solo por el USB, para que no se mezcle con la imagen.
+  - Con mucho pendiente, el enlace manda 16 trozos por ciclo en vez de 4 (~23 KB/s). El coprocesador vacía su buffer (16 KB) más deprisa y quita el modem-sleep de la WiFi mientras hay un PC en el puerto 2323.
+  - **Probado:** la pantalla completa en 7,7 s, con la suma de control correcta y la Dot y la Wendougee conectadas. Mientras dura, el táctil va lento.
+- **Cuelgue de la consola del coprocesador (arreglado el 2026-12-17):** con el USB enchufado a un PC que no lee el puerto, cada línea esperaba hasta 2 s (20 × 100 ms del USB nativo) con la consola bloqueada. El bucle dejaba de atender la WiFi y, a la segunda conexión, las dos consolas dejaban de contestar. Ahora el USB no espera (`Serial.setTxTimeoutMs(0)`, buffer de 4 KB): si nadie lee, el texto se descarta. Con la caja cerrada no ocurría, porque no hay USB.
 - **Gracias a la consola (2026-12-17):** se vio que el panel se había conectado a una báscula de baño "MI SCALE2" de Xiaomi como si fuera la Dot, y había guardado su MAC. La detección aceptaba cualquier aparato con el servicio estándar de báscula de peso (0x181D). Ahora el 0x181D solo cuenta si el nombre anunciado contiene TIMEMORE. Nueva orden de consola `F`: olvidar la báscula, como AJUSTES → OLVIDAR.
 - **Actualización del panel por WiFi (2026-12-17):** la 7B no puede llevar WiFi y BLE a la vez, por la RAM interna. Por eso tiene un **modo dedicado**, como el de la actualización por BLE.
   - La orden `U` de su consola lo reinicia sin BLE, con la WiFi encendida y la pantalla ACTUALIZAR PANEL / POR WIFI.
@@ -595,7 +611,8 @@ Con la caja cerrada no hay USB accesible, y hasta el RC1 habrá muchas iteracion
   - La WiFi del panel se guarda en su NVS (espacio `pnet`) con `N<red>|<clave>` por su consola, que también llega por WiFi. Nunca en el repo.
   - **Probado:** subida de 1,9 MB en 42 s; después vuelve al modo normal con el coprocesador presente.
   - **Coste:** enlazar la WiFi ocupa unos 28 KB de RAM interna fija (variables de lwIP y de la WiFi), también en el modo normal. El heap interno libre con BLE pasa de ~90 KB a ~60 KB.
-  - **Pendiente:** comprobar que basta con la Dot y la Wendougee conectadas a la vez. Si no basta, la alternativa es subir el firmware a través del coprocesador por I2C, sin WiFi en el panel.
+  - **Comprobado (2026-12-17):** con la Dot y la Wendougee conectadas a la vez quedan 57–59 KB, estables. Basta.
+  - **Observado:** durante la espera y la subida, la imagen tiembla y tiene artefactos. La WiFi y la escritura de la flash le quitan ancho de banda de PSRAM al bounce buffer. No afecta a la subida. Pendiente de suavizar, por ejemplo con una pantalla más sencilla en ese modo.
 
 ### Fase 9 (opcional) — Boya inalámbrica con supercondensador
 - Segundo dispositivo del ecosistema, con su propio repo:
@@ -649,6 +666,8 @@ Todas se resuelven con pruebas físicas en la **fase 0**, salvo la 5.
 | 2026-12-14 | **Cuatro modos: ESPRESSO, POUR OVER, AEROPRESS y WENDOUGEE**, con las guías del núcleo (`core::PourGuide` y `core::EspGuide`, las mismas del OLED). Al acabar un pour-over, la ratio grande es la de la receta (agua vertida / café) | Las guías ya estaban probadas en el OLED; el panel solo las dibuja. La ratio agua / café es la que se compara con la receta (1:18), no la de la bebida. Una preparación sin agua vertida (server quitado, tara a destiempo) no se guarda: se vio una con -267,5 g de agua. |
 | 2026-12-16 | **Tensión de la batería medida por el coprocesador:** divisor 100 kΩ / 100 kΩ con 100 nF soldado en los pads "电池输出 +/−" del UPS JL-1P, al **GPIO 9** (ADC1) de la DevKitC (sustituye a la lectura por el expansor de la 7B) | Con el UPS, el conector de batería de la 7B queda sin usar y su expansor no ve la celda; conectarla ahí la pondría en paralelo con el cargador CS8501. El ADC2 no funciona con el WiFi, y del ADC1 solo quedaban libres el 8 y el 9. El − de la batería y el de la salida son el mismo nodo (medido), así que el divisor va entero en los pads del UPS y solo sale un cable. |
 | 2026-12-17 | **Desarrollo inalámbrico del coprocesador por WiFi** (consola TCP y subida ArduinoOTA). **Antes de grabar su flash, el coprocesador suelta el esclavo I2C** hasta reiniciarse | Con la caja cerrada no hay USB, y hacen falta muchas iteraciones rápidas. Grabar la flash con el esclavo activo bloqueaba el maestro I2C del panel (táctil y pantalla incluidos) hasta reiniciarlo. Se descartó por pruebas: no era el reinicio en sí (sin subida, el panel se recupera), ni la WiFi al arrancar, ni la masa del I2C por GPIO (aunque conviene pasarla a un GND físico). |
+| 2026-12-17 | **Refresco de LVGL cada 10 ms y caudal por dígitos** | Latencia del peso de ~55 a 25–32 ms de media, sin rayas ni parpadeo. |
+| 2026-12-17 | **Captura de pantalla por WiFi a través del coprocesador** (orden `P`, RLE, `tools/captura.ps1`), en vez de guardarla en la flash del panel y bajarla en el modo de actualización, o de encender la WiFi del panel junto al BLE | Captura el estado real con las básculas conectadas y en un solo paso. Encender la WiFi con BLE necesitaría ~40–50 KB de RAM interna, con solo ~59 KB libres. |
 | 2026-11-22 | **Actualización OTA por BLE para los dos micros**, desde una página web con Web Bluetooth (Chrome en PC o Android) | Petición del usuario. No requiere app ni credenciales WiFi. Ambos ESP32-S3 tienen radio BLE y tablas de particiones con dos ranuras de aplicación (OTA). En la placa de 7", un "modo actualización" corta la Dot y la máquina durante la carga. Pendiente de implementar. |
 | 2026-11-23 | **Con la Dot: MTU 247 negociado tras suscribirse, lectura de varias tramas por notificación, sin secuencia de inicio, un sondeo de batería cada 25 s y tara solo por software** (sustituye al trato heredado de de1app: 12 comandos de inicio, sondeo cada 10 s y tara física) | La Dot envía una notificación cada 100 ms desde una cola; con MTU 23 cada respuesta o aviso de batería añadía 100 ms de retraso permanente, hasta ~2,4 s. Con MTU grande la Dot junta tramas y la vacía: retraso medido ~0,1 s estable. Detalle, mediciones y método en [`docs/DOT_COLA_BLE.md`](docs/DOT_COLA_BLE.md). |
 | 2026-11-22 | **Pool de memoria de LVGL (128 KB) en PSRAM** (`LV_MEM_POOL_ALLOC` en `lv_conf.h`) | Con el pool en la RAM interna, NimBLE no arrancaba por falta de memoria. En PSRAM quedan ~105 KB internos libres con el BLE activo, y el refresco no empeora (12–30 ms). |

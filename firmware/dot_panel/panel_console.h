@@ -3,7 +3,8 @@
 // Con escribe en el USB y, si hay un PC conectado a la consola del panel en el coprocesador (puerto 2323),
 // también en un buffer que copro_link manda por I2C (CMD_CON). Lee del USB y de lo que llega del PC por el
 // mismo camino: las órdenes de una letra funcionan igual por los dos. Desde el PC: tools/consola.ps1 -Panel.
-// La captura de pantalla (fb_dump) va solo por el USB: son 1,2 MB.
+// La captura de pantalla cruda (D, fb_dump) va solo por el USB: son 1,2 MB. Por WiFi, la orden P la manda
+// comprimida por este mismo camino (tools/captura.ps1).
 #pragma once
 
 #include <Arduino.h>
@@ -26,8 +27,15 @@ class PanelConsole : public Stream {
   void setRemote(bool on);                        // hay un PC conectado (lo dice el coprocesador)
   bool remote() const { return remote_; }
 
+  // Captura de pantalla por WiFi (orden P): mientras dura, el resto de la consola sale solo por el USB y
+  // sendRaw() escribe datos binarios esperando a que haya sitio (false si el PC se desconecta o pasa timeoutMs).
+  void beginRaw() { raw_ = true; }
+  void endRaw() { raw_ = false; }
+  bool sendRaw(const uint8_t *buf, size_t n, uint32_t timeoutMs);
+
  private:
   volatile bool remote_ = false;
+  volatile bool raw_ = false;
 };
 
 extern PanelConsole Con;

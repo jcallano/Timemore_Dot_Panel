@@ -18,7 +18,8 @@
  * Reglas de rendimiento (SPEC 3.5): dibujo en SRAM interna, numeros por
  * digitos, grafica en lv_canvas incremental de tamano fijo, avisos con marco.
  *
- * Serie (921600): d/D captura del framebuffer (tools/fbdump.ps1), S datos
+ * Serie (921600): d/D captura del framebuffer (tools/fbdump.ps1); por WiFi, P
+ * (tools/captura.ps1); S datos
  * simulados on/off, y los comandos del puente: ? l t r s p.
  */
 
@@ -212,6 +213,10 @@ static constexpr int BI_W = 34, BI_H = 20, BI_NUB_W = 3, BI_NUB_H = 8, BI_IN = 4
 static constexpr int CAP56_TOP = 12, CAP56_H = 39;
 
 static Seg seg_w, seg_t, seg_r;   // tipo en ui_types.h
+static Seg seg_f;                  // caudal (flow_show)
+static lv_obj_t *lbl_fu;           // su unidad " G/S"
+static bool g_flow_num = false;    // la fila del caudal muestra el número (seg_f) y no lbl_flow
+static int flow_x = 14, flow_y = 206, flow_w = 338;
 
 // ================================================================ utilidades de texto
 static bool set_text(lv_obj_t *l, char *cache, size_t n, const char *txt) {
@@ -228,15 +233,31 @@ static bool set_text(lv_obj_t *l, char *cache, size_t n, const char *txt) {
 // numeros son lv_img: cambiar un digito es copiar un bloque de pixeles en vez de
 // rasterizar un glifo de 200-320 px. Mismo aspecto que la etiqueta: misma
 // fuente, misma altura de linea y mismo avance horizontal.
-static DigSet dig200, dig320;
-static void dig_build(DigSet *d, const lv_font_t *f) {
+static DigSet dig200, dig320, dig96;   // dig96: el caudal, en cian
+// crop: recortar las imágenes a las filas con tinta de DIG_CHARS (d->top = primera fila). Hace falta en el caudal:
+// su altura de línea (107 px) pisaría con fondo negro los dígitos del peso y la gráfica.
+static void dig_build(DigSet *d, const lv_font_t *f, uint32_t color, bool crop) {
   d->font = f;
-  int h = lv_font_get_line_height(f);
+  const int lh = lv_font_get_line_height(f);
+  int y0 = 0, y1 = lh;   // filas que se guardan [y0, y1)
+  if (crop) {
+    y0 = lh; y1 = 0;
+    for (int i = 0; i < DIG_N; i++) {
+      lv_font_glyph_dsc_t g;
+      if (!lv_font_get_glyph_dsc(f, &g, (uint8_t)DIG_CHARS[i], 0) || !g.box_h) continue;
+      const int top = lh - f->base_line - (g.box_h + g.ofs_y);
+      y0 = min(y0, top); y1 = max(y1, top + (int)g.box_h);
+    }
+    y0 = max(0, y0 - 1); y1 = min(lh, y1 + 1);   // 1 px de margen para el suavizado
+    if (y1 <= y0) { y0 = 0; y1 = lh; }
+  }
+  d->top = y0;
+  const int h = y1 - y0;
   lv_obj_t *cv = lv_canvas_create(lv_scr_act());
   lv_draw_label_dsc_t ld;
   lv_draw_label_dsc_init(&ld);
   ld.font = f;
-  ld.color = lv_color_hex(C_WHITE);
+  ld.color = lv_color_hex(color);
   for (int i = 0; i < DIG_N; i++) {
     char ch = DIG_CHARS[i];
     int w = lv_font_get_glyph_width(f, (uint8_t)ch, 0);
@@ -246,7 +267,7 @@ static void dig_build(DigSet *d, const lv_font_t *f) {
     lv_canvas_set_buffer(cv, buf, w, h, LV_IMG_CF_TRUE_COLOR);
     lv_canvas_fill_bg(cv, lv_color_hex(C_BLACK), LV_OPA_COVER);
     char t[2] = {ch, 0};
-    lv_canvas_draw_text(cv, 0, 0, w + 4, &ld, t);
+    lv_canvas_draw_text(cv, 0, -y0, w + 4, &ld, t);   // solo cae en el lienzo la franja [y0, y1)
     lv_img_dsc_t *im = &d->img[i];
     memset(im, 0, sizeof(*im));
     im->header.always_zero = 0;
@@ -258,8 +279,11 @@ static void dig_build(DigSet *d, const lv_font_t *f) {
   }
   lv_obj_del(cv);
 }
+static int dig_top(const lv_font_t *f) {
+  return ((f == &font_bebas_320) ? &dig320 : (f == &font_bebas_96) ? &dig96 : &dig200)->top;
+}
 static const lv_img_dsc_t *dig_img(const lv_font_t *f, char ch) {
-  DigSet *d = (f == &font_bebas_320) ? &dig320 : &dig200;
+  DigSet *d = (f == &font_bebas_320) ? &dig320 : (f == &font_bebas_96) ? &dig96 : &dig200;
   const char *p = strchr(DIG_CHARS, ch);
   return &d->img[p ? (p - DIG_CHARS) : 12];   // desconocido -> '-'
 }
@@ -285,7 +309,7 @@ static void seg_layout(Seg *s, const char *txt) {
     lv_obj_t *c = s->cell[i];
     if (i < n) {
       lv_img_set_src(c, dig_img(s->font, txt[i]));
-      lv_obj_set_pos(c, x, s->y);
+      lv_obj_set_pos(c, x, s->y + dig_top(s->font));   // imágenes recortadas: bajan lo recortado
       lv_obj_clear_flag(c, LV_OBJ_FLAG_HIDDEN);
       x += lv_font_get_glyph_width(s->font, (uint8_t)txt[i], 0);
     } else {
@@ -295,6 +319,7 @@ static void seg_layout(Seg *s, const char *txt) {
   memcpy(s->txt, txt, n);
   s->txt[n] = 0;
 }
+static bool g_w_changed = false;   // el peso grande cambió (para medir la latencia solo entonces)
 static bool seg_set(Seg *s, const char *txt) {
   int n = strlen(txt);
   if (n > SEG_MAX) n = SEG_MAX;
@@ -302,6 +327,7 @@ static bool seg_set(Seg *s, const char *txt) {
   bool same = ((int)strlen(s->txt) == n);
   for (int i = 0; same && i < n; i++)
     if (is_dig(s->txt[i]) != is_dig(txt[i]) || (!is_dig(txt[i]) && s->txt[i] != txt[i])) same = false;
+  if (s == &seg_w) g_w_changed = true;
   if (!same) { seg_layout(s, txt); return true; }
   for (int i = 0; i < n; i++)
     if (s->txt[i] != txt[i]) {
@@ -315,6 +341,59 @@ static void seg_place(Seg *s, const lv_font_t *f, int x, int y, int w) {
   char t[SEG_MAX + 1];
   strcpy(t, s->txt);
   seg_layout(s, t);
+}
+
+// ---- Fila del caudal -----------------------------------------------------------
+// El caudal ("12.3 G/S") va por dígitos, como el peso: el número en seg_f y la unidad fija en lbl_fu. Con una
+// etiqueta, cada cambio redibujaba su caja entera más el margen de LVGL (383 x 169 = 65 kpx, 1 de cada 3
+// muestras): eran los picos de latencia de la pantalla. Así solo se repintan los dígitos que cambian (~5 kpx
+// cada uno). Los otros textos de esa fila ("BL 59:59" en el resumen del pour-over) siguen en lbl_flow.
+static const char *FLOW_UNIT = " G/S";
+static void flow_num(const char *b) {
+  if (!g_flow_num) {
+    g_flow_num = true;
+    lv_obj_add_flag(lbl_flow, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(lbl_fu, LV_OBJ_FLAG_HIDDEN);
+    seg_f.txt[0] = 0; seg_f.x = INT32_MIN;
+    cache_f[0] = 0;
+  }
+  int dw = 0;
+  for (const char *p = b; *p; p++) dw += lv_font_get_glyph_width(&font_bebas_96, (uint8_t)*p, 0);
+  const int uw = lv_txt_get_width(FLOW_UNIT, strlen(FLOW_UNIT), &font_bebas_96, 0, LV_TEXT_FLAG_NONE);
+  const int x = flow_x + (flow_w - dw - uw) / 2;   // número y unidad, centrados juntos en la columna
+  if (x != seg_f.x || seg_f.y != flow_y) {         // cambia el ancho: recolocar (si no, solo los dígitos)
+    seg_f.x = x; seg_f.y = flow_y; seg_f.w = dw;
+    seg_layout(&seg_f, b);
+    lv_obj_set_pos(lbl_fu, x + dw, flow_y);
+  } else {
+    seg_set(&seg_f, b);
+  }
+}
+static void flow_show(float flow) {
+  char b[12];
+  snprintf(b, sizeof(b), "%.1f", flow);
+  flow_num(b);
+}
+static void flow_text(const char *t) {   // un texto que no es el caudal
+  if (g_flow_num) {
+    g_flow_num = false;
+    for (int i = 0; i < SEG_MAX; i++) lv_obj_add_flag(seg_f.cell[i], LV_OBJ_FLAG_HIDDEN);
+    seg_f.txt[0] = 0;
+    lv_obj_add_flag(lbl_fu, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(lbl_flow, LV_OBJ_FLAG_HIDDEN);
+    cache_f[0] = 0;
+  }
+  set_text(lbl_flow, cache_f, sizeof(cache_f), t);
+}
+static void flow_place(int x, int y, int w) {   // en apply_layout
+  place(lbl_flow, &font_bebas_96, x, y, w);
+  flow_x = x; flow_y = y; flow_w = w;
+  if (g_flow_num) {
+    char t[SEG_MAX + 1];
+    strcpy(t, seg_f.txt);
+    seg_f.x = INT32_MIN;
+    flow_num(t);
+  }
 }
 
 static void set_alert(uint32_t c) {
@@ -710,7 +789,7 @@ static void pour_refresh() {
     fmt_ms(s.bloomEndMs, a, sizeof(a));
     char fb[24];
     snprintf(fb, sizeof(fb), "BL %s", a);
-    set_text(lbl_flow, cache_f, sizeof(cache_f), fb);
+    flow_text(fb);
   }
 
   // Botones: SIGUE dice la acción del paso; TARA pide confirmación para reiniciar los vertidos
@@ -755,8 +834,7 @@ static void on_sample_pour(float w, float flow) {
   static uint8_t slow = 0;
   if (++slow >= 3 && s.step != core::GuideStep::Summary) {   // en el resumen esa fila es del bloom
     slow = 0;
-    snprintf(buf, sizeof(buf), "%.1f G/S", flow);
-    set_text(lbl_flow, cache_f, sizeof(cache_f), buf);
+    flow_show(flow);
   }
 
   // Marco: rojo con un aviso; en los vertidos, ámbar a 10 g del agua objetivo y rojo al llegar
@@ -1236,7 +1314,7 @@ static void on_sample_esp(float w, float flow) {
   else                                     snprintf(buf, sizeof(buf), "-.-");
   seg_set(&seg_r, buf);
   static uint8_t slow = 0;
-  if (++slow >= 3) { slow = 0; snprintf(buf, sizeof(buf), "%.1f G/S", flow); set_text(lbl_flow, cache_f, sizeof(cache_f), buf); }
+  if (++slow >= 3) { slow = 0; flow_show(flow); }
 
   // Marco: rojo con un aviso; en el shot y en el agua, ámbar cerca del objetivo, verde al llegar, rojo pasado
   uint32_t col = C_BLACK;
@@ -1477,8 +1555,7 @@ static void on_sample(float w, float flow) {
   static uint8_t slow = 0;
   if (++slow >= 3) {                       // secundarios a ~3 Hz
     slow = 0;
-    snprintf(buf, sizeof(buf), "%.1f G/S", flow);
-    set_text(lbl_flow, cache_f, sizeof(cache_f), buf);
+    flow_show(flow);
   }
 
   // --- Aviso con el marco ---
@@ -1547,10 +1624,13 @@ static bool sample_poll() {
   if (s.seq == last_seq) return false;
   last_seq = s.seq;
   if (!bridge_scale_connected()) return false;
-  // latencia: llegada de la muestra -> fin del refresco que la dibuja
+  // latencia: llegada de la muestra -> fin del refresco que la dibuja. Solo si el peso que se ve cambia: si no,
+  // no hay refresco por ella y se mediría hasta el siguiente refresco de otra cosa (0-100 ms al azar)
   uint32_t now32 = (uint32_t)esp_timer_get_time();
-  g_lat_t0 = esp_timer_get_time() - (int64_t)(uint32_t)(now32 - s.arrival_us);
+  const int64_t t0 = esp_timer_get_time() - (int64_t)(uint32_t)(now32 - s.arrival_us);
+  g_w_changed = false;
   on_sample(s.weight, s.flow);
+  if (g_w_changed) g_lat_t0 = t0;
   return true;
 }
 
@@ -1559,6 +1639,27 @@ static bool sample_poll() {
 // 10 ms). El refresco sigue con el ritmo normal de LVGL: forzarlo aqui con
 // lv_refr_now() solo ganaba ~5 ms y producia rayas en el panel (el bounce buffer
 // se quedaba sin datos al coincidir las escrituras en PSRAM con la lectura).
+// ================================================================ medida por zonas (orden Z)
+// Antes de cada refresco, lista las zonas que LVGL va a redibujar (sin juntar) y si el refresco lleva una muestra
+// nueva de la Dot. Para saber qué cuesta dibujar con cada muestra. Imprime desde la tarea de LVGL: solo para
+// diagnóstico (añade algo de retraso mientras está activa).
+static volatile int g_zone_dump = 0;   // refrescos que quedan por volcar
+static void zone_refr_timer(lv_timer_t *t) {
+  lv_disp_t *d = (lv_disp_t *)t->user_data;
+  if (g_zone_dump > 0 && d && d->inv_p) {
+    g_zone_dump--;
+    uint32_t px = 0;
+    for (uint16_t i = 0; i < d->inv_p; i++) px += lv_area_get_size(&d->inv_areas[i]);
+    Con.printf("[Z] %s %u zonas, %lu px:", g_lat_t0 ? "MUESTRA" : "otro   ", d->inv_p, (unsigned long)px);
+    for (uint16_t i = 0; i < d->inv_p; i++) {
+      const lv_area_t &a = d->inv_areas[i];
+      Con.printf(" (%d,%d %dx%d)", a.x1, a.y1, lv_area_get_width(&a), lv_area_get_height(&a));
+    }
+    Con.println();
+  }
+  _lv_disp_refr_timer(t);
+}
+
 static void on_sample_wake() {
   sample_poll();
 }
@@ -1634,7 +1735,7 @@ static void apply_layout() {
     seg_place(&seg_w, &font_bebas_200, 14, 66, 338);
     seg_place(&seg_t, &font_bebas_200, 352, 66, 360);
     seg_place(&seg_r, &font_bebas_200, 712, 66, 298);
-    place(lbl_flow, &font_bebas_96, 14, 206, 338);
+    flow_place(14, 206, 338);
     place(lbl_temp, &font_bebas_96, 352, 206, 280);
     place(lbl_tgt, &font_bebas_96, 632, 206, 378);
     cv_h = CV_H_A;
@@ -1660,7 +1761,7 @@ static void apply_layout() {
     seg_place(&seg_w, &font_bebas_320, 14, 62, 600);
     seg_place(&seg_t, &font_bebas_200, 616, 16, 394);    // tinta 16..159
     seg_place(&seg_r, &font_bebas_200, 616, 162, 394);   // tinta 162..305
-    place(lbl_flow, &font_bebas_96, 14, 296, 338);
+    flow_place(14, 296, 338);
     place(lbl_temp, &font_bebas_96, 352, 296, 280);
     place(lbl_tgt, &font_bebas_96, 632, 296, 378);
     cv_h = CV_H_B;
@@ -1863,8 +1964,9 @@ static lv_obj_t *mk_rect(lv_obj_t *p, int x, int y, int w, int h) {
 
 static void build_main() {
   uint32_t t0 = millis();
-  dig_build(&dig200, &font_bebas_200);
-  dig_build(&dig320, &font_bebas_320);
+  dig_build(&dig200, &font_bebas_200, C_WHITE, false);
+  dig_build(&dig320, &font_bebas_320, C_WHITE, false);
+  dig_build(&dig96, &font_bebas_96, C_CYAN, true);
   Con.printf("[UI] digitos pre-renderizados en %lu ms (PSRAM libre %u KB)\n", millis() - t0,
                 (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
   scr_main = mk_screen();
@@ -1875,6 +1977,10 @@ static void build_main() {
   seg_create(&seg_t, scr_main);
   seg_create(&seg_r, scr_main);
   lbl_flow = mk_label(scr_main, &font_bebas_96, C_CYAN, "0.0 G/S");
+  seg_create(&seg_f, scr_main);
+  seg_f.font = &font_bebas_96;
+  lbl_fu = mk_label(scr_main, &font_bebas_96, C_CYAN, FLOW_UNIT);
+  lv_obj_add_flag(lbl_fu, LV_OBJ_FLAG_HIDDEN);
   lbl_temp = mk_label(scr_main, &font_bebas_96, C_ORANGE, "--.-\xC2\xB0" "C");
   lbl_tgt  = mk_label(scr_main, &font_bebas_96, C_WHITE, "");
   for (lv_obj_t *l : {cap_w, cap_t, cap_r, lbl_flow, lbl_temp, lbl_tgt})
@@ -2549,7 +2655,7 @@ static void check_all() {
       // las dos baterías en su peor caso
       show_obj(lbl_bat, true); show_obj(bat_icon, true); show_obj(lbl_dotbat, true);
       lv_label_set_text(lbl_bat, "100%"); lv_label_set_text(lbl_dotbat, "100%");
-      lv_label_set_text(lbl_flow, "-12.5 G/S");
+      flow_show(-12.5f);
       lv_label_set_text(lbl_temp, "100.0\xC2\xB0" "C");
       lv_label_set_text(lbl_tgt, m == M_POUR ? "BLOOM 150G" : "OBJ 99.9");
       if (m == M_ESP || m == M_AERO) lv_obj_add_flag(lbl_dbg, LV_OBJ_FLAG_HIDDEN);   // en la receta, la lista la tapa
@@ -2581,7 +2687,7 @@ static void check_all() {
                               "YIELD 1200", "NO VUELVE", "NO TARA"}) {
           lv_label_set_text(lbl_tgt, g); chk_screen(scr_main, "MAIN tgt");
         }
-        lv_label_set_text(lbl_flow, "BL 59:59");
+        flow_text("BL 59:59");
         for (const char *bt : {"SIGUE >", "VERTER", "FIN >", "SECO >", "LISTO >", "OTRO >"}) {
           lv_label_set_text(lbl_timer_btn, bt); chk_screen(scr_main, "MAIN botones");
         }
@@ -2671,7 +2777,7 @@ static void check_all() {
   cache_temp[0] = 0;   // temp_refresh() la vuelve a escribir con su color
   cur_temp_col = 0;
   lv_label_set_text(lbl_temp, "--.-\xC2\xB0" "C");
-  lv_label_set_text(lbl_flow, "0.0 G/S");
+  flow_show(0.0f);
   update_captions(); apply_layout(); update_status(); update_target_label();
   display_refresh(); scale_refresh(); build_recipe();
   seg_set(&seg_w, "--.-"); seg_set(&seg_t, "0:00"); seg_set(&seg_r, "-.-");
@@ -2738,7 +2844,9 @@ void setup() {
     lv_scr_load(scr_main);
     lv_timer_create(data_cb, 10, NULL);
     lv_timer_create(sim_cb, 100, NULL);
-    lv_timer_set_period(_lv_disp_get_refr_timer(lv_disp_get_default()), 15);
+    lv_timer_t *refr = _lv_disp_get_refr_timer(lv_disp_get_default());
+    lv_timer_set_period(refr, 10);       // 2026-12-17: 10 ms (antes 15); sin rayas
+    refr->timer_cb = zone_refr_timer;    // medida por zonas (orden Z); sin Z, solo llama al de LVGL
     lvgl_port_unlock();
   }
   Con.printf("[UI] interfaz creada; heap interno libre %u KB\n",
@@ -2768,6 +2876,49 @@ static void fb_dump(int x, int y, int w, int h) {
   lvgl_port_unlock();
 }
 
+// Captura por WiFi (orden P, tools/captura.ps1): por la consola del panel que pasa por el coprocesador.
+// Comprimida en RLE (la interfaz es casi toda negra): trozos de [n 1..255][píxel RGB565, 2 bytes LE].
+// Cabecera "FBRLE x y w h bytes suma", datos binarios y "FBEND"; suma = suma de los bytes de datos (32 bits).
+static void fb_capture_remote() {
+  if (!Con.remote()) { Con.println("[CAP] la P es para la consola por WiFi (tools/captura.ps1); por el USB: D"); return; }
+  const size_t npx = (size_t)SCR_W * SCR_H;
+  uint16_t *copy = (uint16_t *)heap_caps_malloc(npx * 2, MALLOC_CAP_SPIRAM);
+  uint8_t *rle = (uint8_t *)heap_caps_malloc(npx * 3, MALLOC_CAP_SPIRAM);   // el peor caso: un trozo por píxel
+  void *fb = nullptr;
+  esp_lcd_rgb_panel_get_frame_buffer(g_panel, 1, &fb);
+  if (!copy || !rle || !fb || !lvgl_port_lock(1000)) {
+    Con.println("[CAP] sin memoria o sin pantalla");
+    heap_caps_free(copy); heap_caps_free(rle);
+    return;
+  }
+  const uint32_t t0 = millis();
+  memcpy(copy, fb, npx * 2);   // con LVGL parado: la imagen de un solo instante
+  lvgl_port_unlock();
+  size_t len = 0;
+  uint32_t sum = 0;
+  for (size_t i = 0; i < npx;) {
+    const uint16_t p = copy[i];
+    size_t n = 1;
+    while (n < 255 && i + n < npx && copy[i + n] == p) n++;
+    rle[len++] = (uint8_t)n;
+    rle[len++] = (uint8_t)(p & 0xFF);
+    rle[len++] = (uint8_t)(p >> 8);
+    i += n;
+  }
+  for (size_t i = 0; i < len; i++) sum += rle[i];
+  heap_caps_free(copy);
+  char hdr[64];
+  const int hl = snprintf(hdr, sizeof(hdr), "\nFBRLE 0 0 %d %d %u %lu\n", SCR_W, SCR_H, (unsigned)len, (unsigned long)sum);
+  Con.beginRaw();
+  bool ok = Con.sendRaw((const uint8_t *)hdr, hl, 2000);
+  for (size_t off = 0; ok && off < len; off += 4096) ok = Con.sendRaw(rle + off, min((size_t)4096, len - off), 5000);
+  if (ok) ok = Con.sendRaw((const uint8_t *)"\nFBEND\n", 7, 2000);
+  Con.endRaw();
+  heap_caps_free(rle);
+  Serial.printf("[CAP] captura por WiFi: %u bytes, %s en %lu ms\n", (unsigned)len, ok ? "enviada" : "CORTADA",
+                (unsigned long)(millis() - t0));
+}
+
 void loop() {
   if (g_otaBoot) panel_ota_loop();   // no vuelve
   if (g_wotaBoot) wota_run(wota_status, &g_otaCancel);   // no vuelve
@@ -2775,6 +2926,7 @@ void loop() {
     char c = Con.read();
     if (c == 'd') fb_dump(0, 280, SCR_W, 320);
     else if (c == 'D') fb_dump(0, 0, SCR_W, SCR_H);
+    else if (c == 'P') fb_capture_remote();   // captura por WiFi (tools/captura.ps1)
     else if (c == 'w') {   // volcado: muestras, respuestas de la Dot, comandos, toques y pixeles del peso
       extern volatile bool g_bridgeTrace;
       g_wdump = !g_wdump;
@@ -2803,6 +2955,7 @@ void loop() {
       Con.printf("[COP] traza %s\n", tr ? "ACTIVADA" : "desactivada");
     }
     else if (c == 'b') copro_beep(copro::BEEP_TEST);   // prueba del zumbador
+    else if (c == 'Z') { g_zone_dump = 40; Con.println("[Z] zonas de los 40 refrescos siguientes"); }
     else if (c == 'F') { bridge_forget_scale(); Con.println("[UI] bascula olvidada: se busca de nuevo"); }   // como AJUSTES > OLVIDAR
     else if (c == 'N') wota_set_creds(Con.readStringUntil('\n'));   // WiFi del panel: N<red>|<clave> (N sola: borra)
     else if (c == 'U') wota_request();   // actualizacion por WiFi: tools/subir_panel.ps1
