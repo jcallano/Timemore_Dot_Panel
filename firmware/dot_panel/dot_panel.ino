@@ -28,6 +28,7 @@
 #include "ble_bridge.h"
 #include "copro_link.h"
 #include "panel_console.h"
+#include "panel_wifi_ota.h"
 #include "ui_types.h"
 // Núcleo común con el OLED (Timemore_Dot_Core): copia en src/core, se trae con tools/sync_core.ps1
 #include "src/core/selftest.h"
@@ -2367,6 +2368,48 @@ static void panel_ota_status(BleOtaState st, uint32_t done, uint32_t total) {
   lvgl_port_unlock();
 }
 
+// ---- Actualizacion del panel por WiFi (orden 'U'; panel_wifi_ota.h): otro arranque sin BLE
+static const uint32_t WOTA_MAGIC = 0x0DA7F1F1u;
+static RTC_NOINIT_ATTR uint32_t s_wotaMagic;
+static bool g_wotaBoot = false;
+static lv_obj_t *scr_wota, *lbl_wota_state, *bar_wota;
+
+static void build_wota_panel() {
+  scr_wota = mk_screen();
+  lv_obj_t *t = mk_label(scr_wota, &font_bebas_96, C_WHITE, "ACTUALIZAR PANEL");
+  lv_obj_set_pos(t, 30, 8);
+  mk_btn(scr_wota, 764, 10, 240, 100, &font_bebas_56, "CANCELAR", ota_cancel_cb, 0);
+  lv_obj_t *w = mk_label(scr_wota, &font_bebas_56, C_CYAN, "POR WIFI");
+  lv_obj_set_pos(w, 30, 120);
+  lbl_wota_state = mk_label(scr_wota, &font_bebas_56, C_WHITE, "PREPARANDO...");
+  lv_label_set_recolor(lbl_wota_state, true);
+  lv_label_set_long_mode(lbl_wota_state, LV_LABEL_LONG_WRAP);
+  lv_obj_set_width(lbl_wota_state, SCR_W - 60);
+  lv_obj_set_pos(lbl_wota_state, 30, 240);
+  bar_wota = lv_bar_create(scr_wota);
+  lv_obj_set_size(bar_wota, SCR_W - 60, 36);
+  lv_obj_set_pos(bar_wota, 30, 515);
+  lv_bar_set_range(bar_wota, 0, 100);
+  lv_obj_set_style_bg_color(bar_wota, lv_color_hex(C_GRID), LV_PART_MAIN);
+  lv_obj_set_style_bg_color(bar_wota, lv_color_hex(C_GREEN), LV_PART_INDICATOR);
+}
+
+static void wota_status(const char *txt, int pct) {
+  if (!lvgl_port_lock(200)) return;
+  lv_label_set_text(lbl_wota_state, txt);
+  lv_bar_set_value(bar_wota, pct < 0 ? 0 : pct, LV_ANIM_OFF);
+  lvgl_port_unlock();
+}
+
+static void wota_request() {
+  if (!wota_has_creds()) { Con.println("[WOTA] sin WiFi en el panel: primero 'N<red>|<clave>'"); return; }
+  s_wotaMagic = WOTA_MAGIC;
+  cfg_save();
+  Con.println("[WOTA] Reinicio en modo actualizacion por WiFi");
+  delay(300);
+  ESP.restart();
+}
+
 // Bucle del modo actualizacion del panel: no vuelve (reinicia al terminar, al cancelar o a los 5 min)
 static void panel_ota_loop() {
   BleOtaConfig c;
@@ -2673,6 +2716,14 @@ void setup() {
     Con.println("[OTA] Arranque en modo actualizacion (sin la Dot ni el coprocesador)");
     return;                          // loop() atiende la subida
   }
+  if (s_wotaMagic == WOTA_MAGIC) {    // orden 'U': actualizacion por WiFi, sin BLE
+    s_wotaMagic = 0;
+    g_wotaBoot = true;
+    if (lvgl_port_lock(-1)) { build_wota_panel(); lv_scr_load(scr_wota); lvgl_port_unlock(); }
+    copro_begin();                   // solo para la consola por WiFi (via coprocesador)
+    Con.println("[WOTA] Arranque en modo actualizacion por WiFi (sin la Dot)");
+    return;                          // loop() atiende la subida
+  }
 
   if (lvgl_port_lock(-1)) {
     build_main();
@@ -2701,6 +2752,7 @@ void setup() {
   Con.printf("[UI] puente iniciado; heap interno libre %u KB (min %u KB)\n",
                 (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
                 (unsigned)(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL) / 1024));
+  wota_print();
 }
 
 // ================================================================ captura del framebuffer
@@ -2718,6 +2770,7 @@ static void fb_dump(int x, int y, int w, int h) {
 
 void loop() {
   if (g_otaBoot) panel_ota_loop();   // no vuelve
+  if (g_wotaBoot) wota_run(wota_status, &g_otaCancel);   // no vuelve
   while (Con.available()) {
     char c = Con.read();
     if (c == 'd') fb_dump(0, 280, SCR_W, 320);
@@ -2751,6 +2804,8 @@ void loop() {
     }
     else if (c == 'b') copro_beep(copro::BEEP_TEST);   // prueba del zumbador
     else if (c == 'F') { bridge_forget_scale(); Con.println("[UI] bascula olvidada: se busca de nuevo"); }   // como AJUSTES > OLVIDAR
+    else if (c == 'N') wota_set_creds(Con.readStringUntil('\n'));   // WiFi del panel: N<red>|<clave> (N sola: borra)
+    else if (c == 'U') wota_request();   // actualizacion por WiFi: tools/subir_panel.ps1
     else if (c == 'W') {                               // volcar la caché del framebuffer a la PSRAM (diagnóstico)
       void *fb = nullptr;
       esp_lcd_rgb_panel_get_frame_buffer(g_panel, 1, &fb);

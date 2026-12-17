@@ -587,7 +587,15 @@ Con la caja cerrada no hay USB accesible, y hasta el RC1 habrá muchas iteracion
 - **Probado (2026-12-17):** 5 subidas seguidas sin tocar el panel; en todas, el panel vuelve a ver el coprocesador solo, unos segundos después del reinicio.
 - **Consola del panel a través del coprocesador (2026-12-17):** el panel manda su consola por I2C (orden `CMD_CON`) y el coprocesador la saca por el puerto **2323** (`tools/consola.ps1 -Panel`). Las órdenes del PC hacen el camino contrario. Probado por WiFi con `k` y con los autotests `T` (168 OK). La captura de pantalla (`D`) sigue saliendo solo por el USB. Detalle en `docs/I2C_PROTOCOL.md`.
 - **Gracias a la consola (2026-12-17):** se vio que el panel se había conectado a una báscula de baño "MI SCALE2" de Xiaomi como si fuera la Dot, y había guardado su MAC. La detección aceptaba cualquier aparato con el servicio estándar de báscula de peso (0x181D). Ahora el 0x181D solo cuenta si el nombre anunciado contiene TIMEMORE. Nueva orden de consola `F`: olvidar la báscula, como AJUSTES → OLVIDAR.
-- **Pendiente:** actualizar la 7B sin cable y deprisa. La actualización por BLE es lenta y todavía no se ha probado.
+- **Actualización del panel por WiFi (2026-12-17):** la 7B no puede llevar WiFi y BLE a la vez, por la RAM interna. Por eso tiene un **modo dedicado**, como el de la actualización por BLE.
+  - La orden `U` de su consola lo reinicia sin BLE, con la WiFi encendida y la pantalla ACTUALIZAR PANEL / POR WIFI.
+  - En ese modo recibe el firmware con ArduinoOTA (`dotpanel.local`, puerto 3232, clave `dotpanel`).
+  - Al terminar se reinicia en modo normal. Si la subida se corta, sigue el firmware anterior. Sin subida en 5 minutos, o con CANCELAR, vuelve solo al modo normal.
+  - [`tools/subir_panel.ps1`](tools/subir_panel.ps1) compila, manda la `U` a través del coprocesador (puerto 2323), espera a que el panel aparezca en la red y sube el firmware.
+  - La WiFi del panel se guarda en su NVS (espacio `pnet`) con `N<red>|<clave>` por su consola, que también llega por WiFi. Nunca en el repo.
+  - **Probado:** subida de 1,9 MB en 42 s; después vuelve al modo normal con el coprocesador presente.
+  - **Coste:** enlazar la WiFi ocupa unos 28 KB de RAM interna fija (variables de lwIP y de la WiFi), también en el modo normal. El heap interno libre con BLE pasa de ~90 KB a ~60 KB.
+  - **Pendiente:** comprobar que basta con la Dot y la Wendougee conectadas a la vez. Si no basta, la alternativa es subir el firmware a través del coprocesador por I2C, sin WiFi en el panel.
 
 ### Fase 9 (opcional) — Boya inalámbrica con supercondensador
 - Segundo dispositivo del ecosistema, con su propio repo:
