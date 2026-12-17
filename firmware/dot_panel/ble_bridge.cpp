@@ -45,6 +45,7 @@
 #include <Arduino.h>
 #include <Preferences.h>
 #include "ble_bridge.h"   // PANEL: API para la interfaz
+#include "panel_console.h"   // PANEL: consola por USB y por el coprocesador
 #include "src/core/timemore_protocol.h"   // decodificador de la Dot del núcleo común
 #include <NimBLEDevice.h>
 #include <esp_timer.h>
@@ -161,8 +162,8 @@
 
 // Macros de Debug por Puerto Serial con marca de tiempo (100% NO BLOQUEANTES en USB CDC)
 #if ENABLE_SERIAL_DEBUG
-  #define DBG_PRINTF(fmt, ...)  do { if (Serial && Serial.availableForWrite() > 64) Serial.printf("[%8lu ms] " fmt "\r\n", millis(), ##__VA_ARGS__); } while (0)
-  #define DBG_PRINTLN(msg)      do { if (Serial && Serial.availableForWrite() > 64) Serial.printf("[%8lu ms] %s\r\n", millis(), msg); } while (0)
+  #define DBG_PRINTF(fmt, ...)  do { if (Serial && Serial.availableForWrite() > 64) Con.printf("[%8lu ms] " fmt "\r\n", millis(), ##__VA_ARGS__); } while (0)
+  #define DBG_PRINTLN(msg)      do { if (Serial && Serial.availableForWrite() > 64) Con.printf("[%8lu ms] %s\r\n", millis(), msg); } while (0)
 #else
   #define DBG_PRINTF(fmt, ...)
   #define DBG_PRINTLN(msg)
@@ -420,11 +421,11 @@ const char* getResetReasonString() {
 void debugPrintHex(const char* prefix, const uint8_t* data, size_t len) {
 #if ENABLE_SERIAL_DEBUG && DEBUG_VERBOSE_BLE_PACKETS
   if (!Serial || Serial.availableForWrite() < 128) return;
-  Serial.printf("[%8lu ms] %s (%u bytes): ", millis(), prefix, (unsigned)len);
+  Con.printf("[%8lu ms] %s (%u bytes): ", millis(), prefix, (unsigned)len);
   for (size_t i = 0; i < len; i++) {
-    Serial.printf("%02X ", data[i]);
+    Con.printf("%02X ", data[i]);
   }
-  Serial.println();
+  Con.println();
 #endif
 }
 
@@ -868,7 +869,7 @@ static bool writeScaleRaw(const uint8_t* data, size_t len) {
   if (g_bridgeTrace) {   // PANEL: hora de cada comando (para medir cuando llega su respuesta)
     char hex[64]; int k = 0;
     for (size_t i = 0; i < len && k < 60; i++) k += snprintf(hex + k, sizeof(hex) - k, "%02X ", data[i]);
-    Serial.printf("[W] %lu ms  TX %s\n", (unsigned long)(esp_timer_get_time() / 1000), hex);
+    Con.printf("[W] %lu ms  TX %s\n", (unsigned long)(esp_timer_get_time() / 1000), hex);
   }
   return ok;
 }
@@ -1860,10 +1861,20 @@ bool isTimemoreAdvertisedDevice(const NimBLEAdvertisedDevice* dev) {
     }
   }
 
-  // 2. Filtro por Service UUID de Timemore en lista de servicios (0xFFE0, 0xFFF0, 0x181D)
+  // PANEL (2026-12-17): 0x181D es el servicio ESTÃNDAR de bÃ¡scula de peso: lo anuncian tambiÃ©n las bÃ¡sculas
+  // de baÃ±o (se conectÃ³ a una "MI SCALE2" de Xiaomi y guardÃ³ su MAC como la de la Dot). Solo cuenta si el
+  // nombre anunciado dice TIMEMORE.
+  bool nameTimemore = false;
+  if (dev->haveName()) {
+    String n = String(dev->getName().c_str());
+    n.toUpperCase();
+    nameTimemore = n.indexOf("TIMEMORE") >= 0;
+  }
+
+  // 2. Filtro por Service UUID de Timemore en lista de servicios (0xFFE0, 0xFFF0; 0x181D solo con el nombre)
   if (dev->isAdvertisingService(NimBLEUUID(UUID16_TIMEMORE_SVC_FFE0)) ||
       dev->isAdvertisingService(NimBLEUUID(UUID16_TIMEMORE_SVC_FFF0)) ||
-      dev->isAdvertisingService(NimBLEUUID(UUID16_TIMEMORE_SVC_181D))) {
+      (nameTimemore && dev->isAdvertisingService(NimBLEUUID(UUID16_TIMEMORE_SVC_181D)))) {
     return true;
   }
 
@@ -1874,7 +1885,7 @@ bool isTimemoreAdvertisedDevice(const NimBLEAdvertisedDevice* dev) {
       NimBLEUUID sdUuid = dev->getServiceDataUUID(i);
       if (sdUuid == NimBLEUUID(UUID16_TIMEMORE_SVC_FFE0) ||
           sdUuid == NimBLEUUID(UUID16_TIMEMORE_SVC_FFF0) ||
-          sdUuid == NimBLEUUID(UUID16_TIMEMORE_SVC_181D)) {
+          (nameTimemore && sdUuid == NimBLEUUID(UUID16_TIMEMORE_SVC_181D))) {
         return true;
       }
     }
@@ -1912,11 +1923,11 @@ void evaluateScannedDevice(const NimBLEAdvertisedDevice* advertisedDevice) {
 #if defined(NIMBLE_V2) && ENABLE_SERIAL_DEBUG
   const std::vector<uint8_t>& rawAdv = advertisedDevice->getPayload();
   if (!rawAdv.empty()) {
-    Serial.printf("[%8lu ms] [SCAN-RAW] (%u bytes): ", millis(), (unsigned)rawAdv.size());
+    Con.printf("[%8lu ms] [SCAN-RAW] (%u bytes): ", millis(), (unsigned)rawAdv.size());
     for (size_t i = 0; i < rawAdv.size(); i++) {
-      Serial.printf("%02X ", rawAdv[i]);
+      Con.printf("%02X ", rawAdv[i]);
     }
-    Serial.println();
+    Con.println();
   }
 #endif
 
@@ -2504,10 +2515,10 @@ void scaleLinkTaskFn(void* arg);
 // PANEL: antes setup(). Serial lo abre el sketch principal (UART0, CH343).
 void bridge_begin(bool bridgeEnabled) {
   g_bridgeEnabled = bridgeEnabled;
-  Serial.println();
-  Serial.println("==============================================================");
-  Serial.println("  TIMEMORE DOT PANEL: puente BLE Dot -> BooKoo (placa 7B)");
-  Serial.println("==============================================================");
+  Con.println();
+  Con.println("==============================================================");
+  Con.println("  TIMEMORE DOT PANEL: puente BLE Dot -> BooKoo (placa 7B)");
+  Con.println("==============================================================");
   DBG_PRINTF("[BOOT 1/6] Causa del ultimo reinicio: %s", getResetReasonString());
   DBG_PRINTF("[BOOT 1/6] Memoria RAM libre inicial: %u bytes | NimBLE API: %s",
              (unsigned)ESP.getFreeHeap(),

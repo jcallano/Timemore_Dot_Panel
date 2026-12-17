@@ -95,6 +95,26 @@ bool parseCommand(const uint8_t* in, size_t n, Command& c) {
   return true;
 }
 
+void packCon(const ConBlock& c, uint8_t out[STATUS_LEN]) {
+  memset(out, 0, STATUS_LEN);
+  const uint8_t len = c.len > CON_DATA_MAX ? (uint8_t)CON_DATA_MAX : c.len;
+  out[0] = CON_MAGIC;
+  out[1] = c.flags;
+  out[2] = len;
+  memcpy(out + 3, c.data, len);
+  out[STATUS_LEN - 1] = crc8(out, STATUS_LEN - 1);
+}
+
+bool unpackCon(const uint8_t* in, size_t n, ConBlock& c) {
+  if (n < STATUS_LEN || in[0] != CON_MAGIC || in[2] > CON_DATA_MAX) return false;
+  if (crc8(in, STATUS_LEN - 1) != in[STATUS_LEN - 1]) return false;
+  c.flags = in[1];
+  c.len = in[2];
+  memset(c.data, 0, sizeof(c.data));
+  memcpy(c.data, in + 3, c.len);
+  return true;
+}
+
 const BeepStep* beepPattern(uint8_t beep, uint8_t& n) {
   static const BeepStep kClick[] = {{2000, 20, 0}};
   static const BeepStep kStep[]  = {{2500, 80, 80}, {2500, 80, 0}};

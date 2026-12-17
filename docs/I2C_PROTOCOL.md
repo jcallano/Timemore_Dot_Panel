@@ -48,6 +48,8 @@ Cada transacción de escritura es una orden: `[orden][longitud][datos...][CRC-8 
 | `0x02` BEEP | patrón | Toca un patrón del núcleo (`copro::beepPattern`) |
 | `0x03` TONE | Hz (uint16), ms (uint16) | Un tono suelto (2 s como mucho) |
 | `0x04` SET | clave, valor | `1` silencio (0/1) · `2` zumbador activo (0 = pasivo, tono por PWM; 1 = activo, tono fijo) · `3` LED de diagnóstico (0/1) · `4` volumen (0-100 %) |
+| `0x05` OTA | PIN (6 cifras ASCII) o nada | Entra en modo actualización por BLE con ese PIN; sin datos, sale (reinicia) |
+| `0x06` CON | salida de la consola del panel (0–29 bytes) | La pasa al PC conectado al puerto 2323 del coprocesador. **La lectura siguiente devuelve un bloque de consola** en vez del de estado (ver abajo) |
 | `0x10–0x1F` | | Reservado: almacenamiento (historial, ajustes, trazas) |
 | `0x20–0x2F` | | Reservado: telemetría para Home Assistant |
 
@@ -111,3 +113,23 @@ Ya montado detrás de la pantalla no se ve: se apaga con `l` en su consola o con
 Mientras graba la flash (subida de firmware por WiFi o por BLE), el ESP32-S3 desactiva la caché y el esclavo no puede contestar. Si en ese momento el maestro está leyendo, el esclavo estira SCL y el maestro del panel (ESP-IDF `i2c_master`) se queda bloqueado. Con él se bloquean el táctil, que va por el mismo bus, y la pantalla, y solo se recupera reiniciando el panel.
 
 Por eso, antes de grabar, el coprocesador **suelta el esclavo** (`i2c_release()` en `copro.ino`): espera a que empiece una lectura, deja que termine y llama a `Wire.end()` en el hueco hasta la siguiente. Ya no lo vuelve a activar hasta reiniciarse. El panel lo ve ausente durante la subida: tras 5 lecturas fallidas lo intenta solo cada 2 s y lo recupera cuando el coprocesador vuelve.
+
+## Consola del panel por el coprocesador
+
+Con la caja cerrada, la consola del panel llega al PC por WiFi a través del coprocesador, en el puerto TCP **2323** (`tools/consola.ps1 -Panel`). El panel manda su salida con la orden `0x06` CON y justo después lee un **bloque de consola** de 28 bytes:
+
+| Byte | Contenido |
+| :---: | :--- |
+| 0 | `0xC1`: marca de bloque de consola (el de estado empieza por la versión, `1`) |
+| 1 | Flags: `0x01` = hay un PC conectado |
+| 2 | Longitud (0–24) |
+| 3–26 | Lo tecleado en el PC para el panel, relleno con 0 |
+| 27 | CRC-8 de los 27 bytes anteriores |
+
+- Sin PC conectado, el panel pregunta solo cada 250 ms (una orden CON vacía y una lectura) y no guarda su salida.
+- Con PC conectado, en cada ciclo de 20 ms manda hasta 4 trozos de 29 bytes (~5,8 KB/s). Si se llena su anillo de 16 KB en PSRAM, lo que no cabe se pierde.
+- Un coprocesador con firmware antiguo no entiende la orden: el panel recibe el bloque de estado, no reconoce la marca y no hace nada.
+- Código:
+  - núcleo: `copro::packCon` y `copro::unpackCon`;
+  - panel: `panel_console.*` y `console_exchange()` en `copro_link.cpp`;
+  - coprocesador: las funciones `panelcon_*` de `net_console.cpp`.

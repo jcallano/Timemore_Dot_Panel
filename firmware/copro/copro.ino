@@ -432,11 +432,22 @@ static void bat_service() {
 
 // ---------------------------------------------------------------- esclavo I2C
 // Petición de lectura: copia el bloque ya empaquetado (la S3 estira el reloj mientras tanto).
+// Tras una orden CMD_CON, la lectura siguiente es un bloque de consola (lo tecleado en el PC para el panel).
+static volatile bool g_conNext = false;
+
 static void on_request() {
   uint8_t tmp[copro::STATUS_LEN];
-  portENTER_CRITICAL(&g_mux);
-  memcpy(tmp, g_block, sizeof(tmp));
-  portEXIT_CRITICAL(&g_mux);
+  if (g_conNext) {
+    g_conNext = false;
+    copro::ConBlock cb;
+    cb.flags = panelcon_client() ? copro::CON_CLIENT : 0;
+    cb.len = (uint8_t)panelcon_to_panel(cb.data, copro::CON_DATA_MAX);
+    copro::packCon(cb, tmp);
+  } else {
+    portENTER_CRITICAL(&g_mux);
+    memcpy(tmp, g_block, sizeof(tmp));
+    portEXIT_CRITICAL(&g_mux);
+  }
   Wire.write(tmp, sizeof(tmp));
   g_reads++;
   g_lastReadMs = millis();
@@ -481,6 +492,10 @@ static void apply_command(const copro::Command &c) {
       g_otaExit = false;
       g_otaReq = true;   // lo atiende loop(): aquí estamos en el callback del I2C
       break;
+    case copro::CMD_CON:
+      panelcon_from_panel(c.data, c.len);
+      g_conNext = true;
+      return;   // no cuenta como orden: va a 50 Hz con un PC conectado
     default: g_badCmds++; return;
   }
   g_cmds++;

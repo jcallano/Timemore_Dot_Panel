@@ -27,6 +27,7 @@
 #include "rgb_lcd_port.h"
 #include "ble_bridge.h"
 #include "copro_link.h"
+#include "panel_console.h"
 #include "ui_types.h"
 // Núcleo común con el OLED (Timemore_Dot_Core): copia en src/core, se trae con tools/sync_core.ps1
 #include "src/core/selftest.h"
@@ -138,7 +139,7 @@ static void cfg_save() {
   prefs.begin("panel", false);
   prefs.putBytes("cfg", &cfg, sizeof(cfg));
   prefs.end();
-  Serial.println("[CFG] ajustes guardados");
+  Con.println("[CFG] ajustes guardados");
 }
 
 static float mode_dose() {
@@ -422,14 +423,14 @@ static void timer_start() {
   low_flow_since = 0;
   armed = false;
   timer_btn_text();
-  Serial.println("[UI] timer: inicio");
+  Con.println("[UI] timer: inicio");
 }
 static void timer_stop() {
   if (t_state != T_RUN) return;
   t_acc_ms += millis() - t_start_ms;
   t_state = T_STOP;
   timer_btn_text();
-  Serial.printf("[UI] timer: parada a %.1f s, %.1f g\n", t_acc_ms / 1000.0f, cur_w);
+  Con.printf("[UI] timer: parada a %.1f s, %.1f g\n", t_acc_ms / 1000.0f, cur_w);
 }
 static void timer_reset() {
   t_state = T_ZERO;
@@ -462,7 +463,7 @@ class PanelPourHost : public core::PourGuideHost {
   void changed() override { g_pour_dirty = true; }
   void flash() override { copro_beep(copro::BEEP_STEP); }   // el aviso de la guía: dos pitidos
   void activity() override {}
-  void log(const char *line) override { Serial.println(line); }
+  void log(const char *line) override { Con.println(line); }
   bool persist() override { return false; }   // el historial irá al coprocesador
   void timerReset() override { t_state = T_ZERO; t_acc_ms = 0; }
   void resetRecording() override { chart_clear(); sample_count = 0; }
@@ -478,12 +479,12 @@ class PanelPourHost : public core::PourGuideHost {
   void traceSave(uint16_t) override {}
   void traceEvent(core::PourTrace, uint8_t, float) override {}
   uint16_t savePour(const core::PourSave &s) override {
-    Serial.printf("[POUR] Guardado #%u (solo RAM): agua %.1f g, %.1f s, %u vertidos, pico %.1f g/s\n",
+    Con.printf("[POUR] Guardado #%u (solo RAM): agua %.1f g, %.1f s, %u vertidos, pico %.1f g/s\n",
                   g_pour_next_id, s.water, s.totalMs / 1000.0f, s.pulses, s.peakGps);
     return g_pour_next_id++;
   }
   void pourBeverage(uint16_t id, float bev, float water, float) override {
-    Serial.printf("[POUR] #%u: bebida %.1f g (agua %.1f g)\n", id, bev, water);
+    Con.printf("[POUR] #%u: bebida %.1f g (agua %.1f g)\n", id, bev, water);
   }
   bool r2Paired() override { return false; }
 };
@@ -832,7 +833,7 @@ static void shot_begin(uint32_t at, bool by_button) {
   g_shot = SH_RUN; g_shot_armed = false; g_shot_cand = 0;
   g_shot_start = at; g_shot_drop = by_button ? 0 : at; g_shot_auto = false;
   g_esp_dirty = true;
-  Serial.printf("[SHOT] Inicio (%s).\n", by_button ? "boton" : "primera gota");
+  Con.printf("[SHOT] Inicio (%s).\n", by_button ? "boton" : "primera gota");
 }
 static void shot_end(uint32_t at, bool auto_stop) {
   if (g_shot != SH_RUN) return;
@@ -842,7 +843,7 @@ static void shot_end(uint32_t at, bool auto_stop) {
   g_shot = SH_SETTLE;
   g_shot_settle_until = millis() + (auto_stop ? 300 : SHOT_SETTLE_MS);
   g_esp_dirty = true;
-  Serial.printf("[SHOT] Fin %s a %.1f s con %.1f g; mide el goteo.\n", auto_stop ? "solo" : "con boton",
+  Con.printf("[SHOT] Fin %s a %.1f s con %.1f g; mide el goteo.\n", auto_stop ? "solo" : "con boton",
                 t_acc_ms / 1000.0f, g_shot_stop_w);
 }
 static void shot_reset() { g_shot = SH_IDLE; g_shot_armed = false; g_shot_cand = 0; }
@@ -859,7 +860,7 @@ class PanelEspHost : public core::EspGuideHost {
   void changed() override { g_esp_dirty = true; }
   void flash() override { copro_beep(copro::BEEP_STEP); }
   void activity() override {}
-  void log(const char *line) override { Serial.println(line); }
+  void log(const char *line) override { Con.println(line); }
   bool persist() override { return !g_sim && !g_msim; }   // con la báscula simulada, los vasos solo en RAM
   void saveVessel(core::Vessel v, float grams) override {
     const char *key = v == core::Vessel::Doser ? "v_dos" : v == core::Vessel::Grinder ? "v_mol"
@@ -880,7 +881,7 @@ class PanelEspHost : public core::EspGuideHost {
     if (g_shot == SH_IDLE) {
       // Arranque con algo quieto encima que no es café (la taza sin tarar): se tara antes
       if (fabsf(esp_net()) >= 3.0f && esp_still_ms() >= 500) {
-        Serial.printf("[SHOT] %.1f g sobre la bascula al arrancar: tara.\n", esp_net());
+        Con.printf("[SHOT] %.1f g sobre la bascula al arrancar: tara.\n", esp_net());
         setTare(g_raw);
       }
       shot_begin(millis(), true);
@@ -899,12 +900,12 @@ class PanelEspHost : public core::EspGuideHost {
   uint32_t timerElapsed(uint32_t now) override { return t_acc_ms + (t_state == T_RUN ? now - t_start_ms : 0); }
   bool timerRunning() override { return t_state == T_RUN; }
   uint16_t aeroSave(uint32_t totalMs, uint32_t steepEndMs, float water, float dose) override {
-    Serial.printf("[AERO] Guardada #%u (solo RAM): agua %.1f g, dosis %.1f g, infusion %.0f s, total %.0f s\n",
+    Con.printf("[AERO] Guardada #%u (solo RAM): agua %.1f g, dosis %.1f g, infusion %.0f s, total %.0f s\n",
                   g_aero_next_id, water, dose, steepEndMs / 1000.0f, totalMs / 1000.0f);
     return g_aero_next_id++;
   }
   void aeroBeverage(uint16_t id, float bev, float water, float) override {
-    Serial.printf("[AERO] #%u: bebida %.1f g (agua %.1f g)\n", id, bev, water);
+    Con.printf("[AERO] #%u: bebida %.1f g (agua %.1f g)\n", id, bev, water);
   }
   bool r2Paired() override { return false; }
 };
@@ -1273,7 +1274,7 @@ static void shot_service(uint32_t now) {
     if (fabsf(w) >= 4.0f) {   // tanto peso de golpe no es café: la taza puesta tras tarar, el portafiltro
       g_shot_cand = 0;
       if (esp_still_ms() >= 700) {
-        Serial.printf("[SHOT] %.1f g de golpe: es un objeto, no cafe. Tara y sigue armado.\n", w);
+        Con.printf("[SHOT] %.1f g de golpe: es un objeto, no cafe. Tara y sigue armado.\n", w);
         panelEspHost.setTare(g_raw);
       }
     } else if (w >= 0.3f && cur_flow >= 0.2f && (int32_t)(g_wstep_ms - g_tare_ms) > 0) {
@@ -1285,7 +1286,7 @@ static void shot_service(uint32_t now) {
     return;
   }
   if (g_shot == SH_RUN) {
-    if (!g_shot_drop && w >= 0.3f) { g_shot_drop = now; Serial.printf("[SHOT] Primera gota a %.1f s.\n", (now - g_shot_start) / 1000.0f); }
+    if (!g_shot_drop && w >= 0.3f) { g_shot_drop = now; Con.printf("[SHOT] Primera gota a %.1f s.\n", (now - g_shot_start) / 1000.0f); }
     if (g_shot_drop && w >= 3.0f && (int32_t)(g_wstep_ms - g_shot_drop) > 0 && now - g_wstep_ms >= SHOT_END_MS)
       shot_end(g_wstep_ms, true);
     else if (now - g_shot_start >= SHOT_MAX_MS)
@@ -1296,7 +1297,7 @@ static void shot_service(uint32_t now) {
     g_shot_yield = w;
     const bool saved = t_acc_ms >= 3000;   // menos de 3 s: un arranque sin querer
     const uint16_t id = saved ? g_shot_next_id++ : 0;
-    if (saved) Serial.printf("[SHOT] Guardado #%u (solo RAM): %.1f g en %.1f s, goteo %+.1f g\n", id, w,
+    if (saved) Con.printf("[SHOT] Guardado #%u (solo RAM): %.1f g en %.1f s, goteo %+.1f g\n", id, w,
                              t_acc_ms / 1000.0f, w - g_shot_stop_w);
     g_shot = SH_IDLE;
     esp_sync_recipe();
@@ -1768,7 +1769,7 @@ static void main_action(intptr_t id) {
     case 0:                                   // TARA
       if (!g_sim) bridge_tare();
       if (t_state == T_ZERO) armed = true;
-      Serial.println("[UI] tara");
+      Con.println("[UI] tara");
       break;
     case 1:                                   // INICIO / PARAR / CERO
       if (t_state == T_ZERO) timer_start();
@@ -1863,7 +1864,7 @@ static void build_main() {
   uint32_t t0 = millis();
   dig_build(&dig200, &font_bebas_200);
   dig_build(&dig320, &font_bebas_320);
-  Serial.printf("[UI] digitos pre-renderizados en %lu ms (PSRAM libre %u KB)\n", millis() - t0,
+  Con.printf("[UI] digitos pre-renderizados en %lu ms (PSRAM libre %u KB)\n", millis() - t0,
                 (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
   scr_main = mk_screen();
   cap_w = mk_label(scr_main, &font_bebas_56, C_WHITE, "");
@@ -1962,7 +1963,7 @@ static void set_mode(uint8_t m) {
   timer_reset();
   update_captions();
   for (int i = 0; i < N_MODES; i++) btn_on(menu_btn[MENU_OF_MODE[i]], i == cfg.mode);
-  Serial.printf("[UI] modo %s (puente %s)\n", MODE_NAME[cfg.mode], cfg.mode == M_WEN ? "activo" : "apagado");
+  Con.printf("[UI] modo %s (puente %s)\n", MODE_NAME[cfg.mode], cfg.mode == M_WEN ? "activo" : "apagado");
 }
 static void menu_cb(lv_event_t *e) {
   intptr_t id = (intptr_t)lv_event_get_user_data(e);
@@ -2256,7 +2257,7 @@ static void upd_panel_cb(lv_event_t *) {
   cfg_save();
   lv_label_set_text(lbl_upd_info, "REINICIANDO EN MODO ACTUALIZACI\xC3\x93N...");
   lv_refr_now(NULL);
-  Serial.println("[OTA] Reinicio en modo actualizacion del panel");
+  Con.println("[OTA] Reinicio en modo actualizacion del panel");
   delay(300);
   ESP.restart();
 }
@@ -2376,7 +2377,7 @@ static void panel_ota_loop() {
   c.cancel = [] { return (bool)g_otaCancel; };
   c.status = panel_ota_status;
   ble_ota_run(c);
-  Serial.println("[OTA] Fin del modo actualizacion: reiniciando");
+  Con.println("[OTA] Fin del modo actualizacion: reiniciando");
   delay(200);
   ESP.restart();
 }
@@ -2434,7 +2435,7 @@ static const char *chk_name(lv_obj_t *o) {
 }
 static void chk_fail(const char *what, lv_obj_t *o, const lv_area_t *b) {
   chk_err++;
-  Serial.printf("[CHK] %-10s %s %s  (%d,%d)-(%d,%d)\n", chk_scr, what, chk_name(o), b->x1, b->y1, b->x2, b->y2);
+  Con.printf("[CHK] %-10s %s %s  (%d,%d)-(%d,%d)\n", chk_scr, what, chk_name(o), b->x1, b->y1, b->x2, b->y2);
 }
 static void chk_obj(lv_obj_t *o, const lv_area_t *parent) {
   if (lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return;
@@ -2485,8 +2486,8 @@ static void chk_screen(lv_obj_t *s, const char *name) {
       lv_area_t bb, x; chk_box(b, &bb);
       if (_lv_area_intersect(&x, &ba, &bb)) {
         chk_err++;
-        Serial.printf("[CHK] %-10s SOLAPE %s", chk_scr, chk_name(a));
-        Serial.printf(" con %s  (%d,%d)-(%d,%d)\n", chk_name(b), x.x1, x.y1, x.x2, x.y2);
+        Con.printf("[CHK] %-10s SOLAPE %s", chk_scr, chk_name(a));
+        Con.printf(" con %s  (%d,%d)-(%d,%d)\n", chk_name(b), x.x1, x.y1, x.x2, x.y2);
       }
     }
   }
@@ -2631,7 +2632,7 @@ static void check_all() {
   update_captions(); apply_layout(); update_status(); update_target_label();
   display_refresh(); scale_refresh(); build_recipe();
   seg_set(&seg_w, "--.-"); seg_set(&seg_t, "0:00"); seg_set(&seg_r, "-.-");
-  Serial.printf("[CHK] fin: %d problema(s)\n", chk_err);
+  Con.printf("[CHK] fin: %d problema(s)\n", chk_err);
 }
 
 static bool g_wdump = false;
@@ -2647,12 +2648,13 @@ static void panel_init_task(void *arg) {
 
 void setup() {
   Serial.begin(921600);
+  Con.begin();   // consola: USB y, sin cable, el PC por el coprocesador (panel_console.h)
   delay(100);
-  Serial.println("\n[UI] Timemore Dot Panel v" FW_VERSION " arrancando");
+  Con.println("\n[UI] Timemore Dot Panel v" FW_VERSION " arrancando");
   pourGuide.setHost(&panelPourHost);   // pour-over guiado del núcleo
   esp_load();                          // espresso y AeroPress guiados: vasos y retención de la NVS
   cfg_load();
-  Serial.printf("[CFG] modo %s, brillo %u, dise\xC3\xB1o %c\n", MODE_NAME[cfg.mode], cfg.bright,
+  Con.printf("[CFG] modo %s, brillo %u, dise\xC3\xB1o %c\n", MODE_NAME[cfg.mode], cfg.bright,
                 cfg.layout ? 'B' : 'A');
 
   static esp_lcd_touch_handle_t tp_handle = NULL;
@@ -2668,7 +2670,7 @@ void setup() {
     s_otaPin[6] = 0;
     g_otaBoot = true;
     if (lvgl_port_lock(-1)) { build_ota_panel(); lv_scr_load(scr_ota); lvgl_port_unlock(); }
-    Serial.println("[OTA] Arranque en modo actualizacion (sin la Dot ni el coprocesador)");
+    Con.println("[OTA] Arranque en modo actualizacion (sin la Dot ni el coprocesador)");
     return;                          // loop() atiende la subida
   }
 
@@ -2688,7 +2690,7 @@ void setup() {
     lv_timer_set_period(_lv_disp_get_refr_timer(lv_disp_get_default()), 15);
     lvgl_port_unlock();
   }
-  Serial.printf("[UI] interfaz creada; heap interno libre %u KB\n",
+  Con.printf("[UI] interfaz creada; heap interno libre %u KB\n",
                 (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024));
 
   lvgl_port_set_wake_cb(on_sample_wake);
@@ -2696,7 +2698,7 @@ void setup() {
   bridge_begin(cfg.mode == M_WEN);
   copro_begin();   // el coprocesador (encoders, PT100, zumbador) por el I2C del táctil
   copro_set_volume(cfg.volume);
-  Serial.printf("[UI] puente iniciado; heap interno libre %u KB (min %u KB)\n",
+  Con.printf("[UI] puente iniciado; heap interno libre %u KB (min %u KB)\n",
                 (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
                 (unsigned)(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL) / 1024));
 }
@@ -2716,69 +2718,70 @@ static void fb_dump(int x, int y, int w, int h) {
 
 void loop() {
   if (g_otaBoot) panel_ota_loop();   // no vuelve
-  while (Serial.available()) {
-    char c = Serial.read();
+  while (Con.available()) {
+    char c = Con.read();
     if (c == 'd') fb_dump(0, 280, SCR_W, 320);
     else if (c == 'D') fb_dump(0, 0, SCR_W, SCR_H);
     else if (c == 'w') {   // volcado: muestras, respuestas de la Dot, comandos, toques y pixeles del peso
       extern volatile bool g_bridgeTrace;
       g_wdump = !g_wdump;
       g_bridgeTrace = g_wdump;
-      Serial.printf("[W] volcado de muestras %s\n", g_wdump ? "ACTIVADO" : "desactivado");
+      Con.printf("[W] volcado de muestras %s\n", g_wdump ? "ACTIVADO" : "desactivado");
     }
     else if (c == 'q') bridge_probe_dot();   // sonda: el tiempo hasta su respuesta mide la cola de la Dot
     else if (c == 'T') {                     // autotest del núcleo común (src/core, Timemore_Dot_Core)
-      runSelfTests([](const char* line) { Serial.println(line); });
+      runSelfTests([](const char* line) { Con.println(line); });
     }
     else if (c == 'k') {                     // estado del enlace con el coprocesador
       CoproInfo i;
       copro_info(&i);
-      Serial.printf("[COP] %s  flags %02X  lecturas %lu  CRC mal %lu  NACK %lu  lectura max %lu us  sonda %s (raw %u, fallo %02X)\n",
+      Con.printf("[COP] %s  flags %02X  lecturas %lu  CRC mal %lu  NACK %lu  lectura max %lu us  sonda %s (raw %u, fallo %02X)\n",
                     i.present ? "PRESENTE" : "ausente", i.flags, (unsigned long)i.reads, (unsigned long)i.badCrc,
                     (unsigned long)i.nacks, (unsigned long)i.maxReadUs, g_temp.valid(millis()) ? "bien" : "sin lectura",
                     i.rtdRaw, i.probeFault);
-      if (i.batt20mV) Serial.printf("[COP] bateria %.2f V -> %u %% (filtrada %.2f V)\n", copro::battVolts(i.batt20mV),
+      if (i.batt20mV) Con.printf("[COP] bateria %.2f V -> %u %% (filtrada %.2f V)\n", copro::battVolts(i.batt20mV),
                                     g_bat.percent(), g_bat.volts());
-      else            Serial.println("[COP] bateria: sin lectura (sin celda, interruptor abierto o USB)");
+      else            Con.println("[COP] bateria: sin lectura (sin celda, interruptor abierto o USB)");
     }
     else if (c == 'K') {                     // traza de los encoders
       static bool tr = false;
       tr = !tr;
       copro_set_trace(tr);
-      Serial.printf("[COP] traza %s\n", tr ? "ACTIVADA" : "desactivada");
+      Con.printf("[COP] traza %s\n", tr ? "ACTIVADA" : "desactivada");
     }
     else if (c == 'b') copro_beep(copro::BEEP_TEST);   // prueba del zumbador
+    else if (c == 'F') { bridge_forget_scale(); Con.println("[UI] bascula olvidada: se busca de nuevo"); }   // como AJUSTES > OLVIDAR
     else if (c == 'W') {                               // volcar la caché del framebuffer a la PSRAM (diagnóstico)
       void *fb = nullptr;
       esp_lcd_rgb_panel_get_frame_buffer(g_panel, 1, &fb);
       const esp_err_t e = esp_cache_msync(fb, (size_t)SCR_W * SCR_H * 2, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
-      Serial.printf("[UI] caché del framebuffer volcada (%s)\n", esp_err_to_name(e));
+      Con.printf("[UI] caché del framebuffer volcada (%s)\n", esp_err_to_name(e));
     }
     else if (c == 'I') {                               // repintar toda la pantalla (diagnóstico de restos en el panel)
       if (lvgl_port_lock(100)) { lv_obj_invalidate(lv_scr_act()); lvgl_port_unlock(); }
-      Serial.println("[UI] pantalla entera invalidada");
+      Con.println("[UI] pantalla entera invalidada");
     }
-    else if (c == 'R') { Serial.println("[UI] reinicio"); Serial.flush(); esp_restart(); }   // vacia la cola de la Dot
+    else if (c == 'R') { Con.println("[UI] reinicio"); Serial.flush(); esp_restart(); }   // vacia la cola de la Dot
     else if (c == 'x') {                               // liberar / reconectar la Dot
-      if (bridge_scale_released()) { Serial.println("[UI] reconectar Dot"); bridge_reconnect_scale(); }
-      else { Serial.println("[UI] liberar Dot"); bridge_release_scale(); }
+      if (bridge_scale_released()) { Con.println("[UI] reconectar Dot"); bridge_reconnect_scale(); }
+      else { Con.println("[UI] liberar Dot"); bridge_release_scale(); }
     }
     else if (c == 'C') {                               // comprobar recortes y solapes
       if (lvgl_port_lock(1000)) { check_all(); lvgl_port_unlock(); }
     }
     else if (c == 'S') {
       g_sim = !g_sim;
-      Serial.printf("[UI] datos simulados %s\n", g_sim ? "ACTIVADOS" : "desactivados");
+      Con.printf("[UI] datos simulados %s\n", g_sim ? "ACTIVADOS" : "desactivados");
       if (lvgl_port_lock(100)) { timer_reset(); lvgl_port_unlock(); }
     }
     else if (c == '=' || c == '+' || c == '*') {      // báscula simulada a mano (como en el OLED)
-      const float v = Serial.parseFloat();
+      const float v = Con.parseFloat();
       if (lvgl_port_lock(200)) {
-        if (c == '=' && v < 0) { g_msim = false; Serial.println("[SIM] bascula simulada apagada"); }
-        else if (c == '=') { g_msim = true; g_msim_w = g_msim_target = v; Serial.printf("[SIM] peso %.1f g\n", v); }
+        if (c == '=' && v < 0) { g_msim = false; Con.println("[SIM] bascula simulada apagada"); }
+        else if (c == '=') { g_msim = true; g_msim_w = g_msim_target = v; Con.printf("[SIM] peso %.1f g\n", v); }
         else if (c == '+') { if (!g_msim) { g_msim = true; g_msim_w = g_msim_target = cur_w; }
-                             g_msim_target = g_msim_w + v; Serial.printf("[SIM] vertido de %.1f g\n", v); }
-        else if (v > 0.05f) { g_msim_rate = v; Serial.printf("[SIM] caudal %.1f g/s\n", v); }
+                             g_msim_target = g_msim_w + v; Con.printf("[SIM] vertido de %.1f g\n", v); }
+        else if (v > 0.05f) { g_msim_rate = v; Con.printf("[SIM] caudal %.1f g/s\n", v); }
         lvgl_port_unlock();
       }
     }
@@ -2799,7 +2802,7 @@ void loop() {
       float r = 0;
       const uint8_t n = espGuide.retentionAvg(&r);
       const core::EspGuideState &st = espGuide.state();
-      Serial.printf("[ESPG] Vasos: dosificador %.1f g, molino %.1f g, taza %.1f g, taza AeroPress %.1f g | "
+      Con.printf("[ESPG] Vasos: dosificador %.1f g, molino %.1f g, taza %.1f g, taza AeroPress %.1f g | "
                     "retencion media %+.1f g (%u cafes)\n", st.knownDoser, st.knownGrinder, st.knownCup,
                     st.knownCupA, n ? r : 0.0f, n);
     }
@@ -2832,7 +2835,7 @@ void loop() {
     lv_indev_t *id = lv_indev_get_next(NULL);
     bool pr = id && id->proc.state == LV_INDEV_STATE_PRESSED;
     if (pr && !was_pressed)
-      Serial.printf("[W] %lu ms  TOQUE ------------------------------\n",
+      Con.printf("[W] %lu ms  TOQUE ------------------------------\n",
                     (unsigned long)(esp_timer_get_time() / 1000));
     was_pressed = pr;
     // Respuestas de la Dot (tramas que no son peso)
@@ -2845,7 +2848,7 @@ void loop() {
       uint8_t k = other_tail % 8;
       char hex[64]; int n = 0;
       for (int i = 0; i < g_otherLen[k] && n < 60; i++) n += snprintf(hex + n, sizeof(hex) - n, "%02X ", g_otherFrame[k][i]);
-      Serial.printf("[W] %lu ms  RX RESPUESTA %s\n", (unsigned long)(g_otherUs[k] / 1000), hex);
+      Con.printf("[W] %lu ms  RX RESPUESTA %s\n", (unsigned long)(g_otherUs[k] / 1000), hex);
       other_tail++;
     }
     // Pixeles del numero del peso en el framebuffer (lo que lee el panel):
@@ -2860,7 +2863,7 @@ void loop() {
       for (int y = y0; y < y1; y += 3)
         for (int x = 14; x < x1; x += 3) h = (h ^ fb[y * SCR_W + x]) * 16777619u;
       if (h != last_hash) {
-        if (last_hash) Serial.printf("[W] %lu ms  PIXELES DEL PESO CAMBIAN\n",
+        if (last_hash) Con.printf("[W] %lu ms  PIXELES DEL PESO CAMBIAN\n",
                                      (unsigned long)(esp_timer_get_time() / 1000));
         last_hash = h;
       }
@@ -2874,7 +2877,7 @@ void loop() {
       extern volatile uint8_t g_lastFrameLen;
       char hex[80]; int k = 0;
       for (int i = 0; i < g_lastFrameLen && k < 76; i++) k += snprintf(hex + k, sizeof(hex) - k, "%02X ", g_lastFrame[i]);
-      Serial.printf("[W] %lu ms  seq %lu  peso %.1f  | %s\n", (unsigned long)(s.arrival_us / 1000),
+      Con.printf("[W] %lu ms  seq %lu  peso %.1f  | %s\n", (unsigned long)(s.arrival_us / 1000),
                     (unsigned long)s.seq, s.weight, hex);
     }
   }
@@ -2902,7 +2905,7 @@ void loop() {
     if (++every5 >= 5) {
       every5 = 0;
       // por refresco: pixeles redibujados y tiempo copiando al framebuffer (PSRAM)
-      Serial.printf("[PANEL] refresco %u ms (max %u), %.1f/s, %u kpx, copia %.1f ms | latencia muestra->pantalla %u ms "
+      Con.printf("[PANEL] refresco %u ms (max %u), %.1f/s, %u kpx, copia %.1f ms | latencia muestra->pantalla %u ms "
                     "(max %u, n=%u) | heap int %u KB | modo %s\n",
                     c ? (unsigned)(s / c) : 0, (unsigned)m, c * 1000.0f / dt, c ? (unsigned)(px / c / 1000) : 0,
                     c ? bmp / 1000.0f / c : 0.0f, lat, (unsigned)(lmax / 1000), (unsigned)ln, heap, MODE_NAME[cfg.mode]);

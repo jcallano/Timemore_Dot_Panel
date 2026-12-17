@@ -585,9 +585,9 @@ Con la caja cerrada no hay USB accesible, y hasta el RC1 habrá muchas iteracion
 - **Subida por WiFi** (ArduinoOTA, puerto 3232, nombre `dotcopro.local`). [`tools/subir_copro.ps1`](tools/subir_copro.ps1) compila y sube en ~15 s (`-SinCompilar` sube la última compilación; `-Dir <ip>` si mDNS no resuelve).
 - **Credenciales:** solo en la NVS de la DevKitC, nunca en el repo. Se dan por el USB: `W<red>|<clave>` (`W` sola las borra). La clave de subida se cambia con `O<clave>` (por defecto `dotpanel`). La orden `n` muestra el estado de la red.
 - **Probado (2026-12-17):** 5 subidas seguidas sin tocar el panel; en todas, el panel vuelve a ver el coprocesador solo, unos segundos después del reinicio.
-- **Pendiente:**
-  - reenviar la consola de la 7B por I2C al coprocesador;
-  - un modo de actualización por WiFi para la 7B (BLE apagado y descarga HTTP desde el PC).
+- **Consola del panel a través del coprocesador (2026-12-17):** el panel manda su consola por I2C (orden `CMD_CON`) y el coprocesador la saca por el puerto **2323** (`tools/consola.ps1 -Panel`). Las órdenes del PC hacen el camino contrario. Probado por WiFi con `k` y con los autotests `T` (168 OK). La captura de pantalla (`D`) sigue saliendo solo por el USB. Detalle en `docs/I2C_PROTOCOL.md`.
+- **Gracias a la consola (2026-12-17):** se vio que el panel se había conectado a una báscula de baño "MI SCALE2" de Xiaomi como si fuera la Dot, y había guardado su MAC. La detección aceptaba cualquier aparato con el servicio estándar de báscula de peso (0x181D). Ahora el 0x181D solo cuenta si el nombre anunciado contiene TIMEMORE. Nueva orden de consola `F`: olvidar la báscula, como AJUSTES → OLVIDAR.
+- **Pendiente:** actualizar la 7B sin cable y deprisa. La actualización por BLE es lenta y todavía no se ha probado.
 
 ### Fase 9 (opcional) — Boya inalámbrica con supercondensador
 - Segundo dispositivo del ecosistema, con su propio repo:

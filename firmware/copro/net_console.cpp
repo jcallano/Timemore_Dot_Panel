@@ -3,6 +3,7 @@
 #include <WiFi.h>
 #include <ESPmDNS.h>
 #include <ArduinoOTA.h>
+#include <freertos/stream_buffer.h>
 
 Console Con;
 
@@ -10,6 +11,7 @@ namespace {
 
 constexpr const char *HOSTNAME   = "dotcopro";
 constexpr uint16_t CONSOLE_PORT  = 23;
+constexpr uint16_t PANEL_PORT    = 2323;   // consola del panel, que llega por I2C (CMD_CON)
 constexpr uint16_t OTA_PORT      = 3232;
 constexpr const char *OTA_PASS_DEFAULT = "dotpanel";   // cámbiala con 'O<clave>' (se guarda en la NVS)
 
@@ -20,6 +22,14 @@ bool g_haveCreds = false, g_connected = false, g_mdns = false, g_otaReady = fals
 volatile bool g_otaActive = false;
 String g_ssid;
 String g_otaPass;
+
+// Consola del panel: el PC (puerto 2323) <-> esta placa <-> el panel por I2C. Cada buffer tiene un solo
+// escritor y un solo lector (la tarea del esclavo I2C y loop()), como piden los stream buffers de FreeRTOS.
+WiFiServer g_pserver(PANEL_PORT);
+WiFiClient g_pclient;
+StreamBufferHandle_t g_pOut = nullptr;   // panel -> PC (lo llena el I2C, lo vacÃ­a net_loop)
+StreamBufferHandle_t g_pIn  = nullptr;   // PC -> panel (lo llena net_loop, lo vacÃ­a el I2C)
+volatile bool g_pOn = false;             // hay un PC conectado a la consola del panel
 
 void lock()   { if (g_lock) xSemaphoreTakeRecursive(g_lock, portMAX_DELAY); }
 void unlock() { if (g_lock) xSemaphoreGiveRecursive(g_lock); }
@@ -54,6 +64,8 @@ void ota_setup() {
 // ---------------------------------------------------------------- consola
 void Console::begin() {
   if (!g_lock) g_lock = xSemaphoreCreateRecursiveMutex();
+  if (!g_pOut) g_pOut = xStreamBufferCreate(8192, 1);
+  if (!g_pIn)  g_pIn  = xStreamBufferCreate(512, 1);
 }
 
 size_t Console::write(uint8_t c) { return write(&c, 1); }
@@ -95,6 +107,35 @@ int Console::peek() {
 
 void Console::flush() { Serial.flush(); }
 
+// ---------------------------------------------------------------- consola del panel (puerto 2323)
+static void panel_console_loop() {
+  WiFiClient nc = g_pserver.accept();
+  if (nc) {
+    if (g_pclient) g_pclient.stop();
+    g_pclient = nc;
+    g_pclient.setNoDelay(true);
+    xStreamBufferReset(g_pOut);
+    xStreamBufferReset(g_pIn);
+    Con.printf("[NET] consola del panel conectada desde %s\n", g_pclient.remoteIP().toString().c_str());
+    g_pclient.print("[NET] consola del panel (via coprocesador). Las ordenes van al panel: 'k', 'T', 'C'...\n");
+  }
+  const bool on = g_pclient && g_pclient.connected();
+  if (on != g_pOn) {
+    g_pOn = on;
+    if (!on) Con.println("[NET] consola del panel desconectada");
+  }
+  if (!on) return;
+  uint8_t b[512];
+  int n = g_pclient.available();
+  if (n > 0) {
+    const size_t room = xStreamBufferSpacesAvailable(g_pIn);
+    n = g_pclient.read(b, min((size_t)n, min(room, sizeof(b))));
+    if (n > 0) xStreamBufferSend(g_pIn, b, n, 0);
+  }
+  const size_t out = xStreamBufferReceive(g_pOut, b, sizeof(b), 0);
+  if (out && g_pclient.write(b, out) != out) g_pclient.stop();   // un PC que no lee no frena nada
+}
+
 // ---------------------------------------------------------------- red
 void net_begin(Preferences &prefs) {
   Con.begin();
@@ -120,8 +161,8 @@ void net_loop() {
   if (up != g_connected) {
     g_connected = up;
     if (up) {
-      Con.printf("[NET] WiFi: %s  (%s.local)  RSSI %d dBm  consola: puerto %u  subida: puerto %u\n",
-                 WiFi.localIP().toString().c_str(), HOSTNAME, WiFi.RSSI(), CONSOLE_PORT, OTA_PORT);
+      Con.printf("[NET] WiFi: %s  (%s.local)  RSSI %d dBm  consola: puerto %u (panel: %u)  subida: puerto %u\n",
+                 WiFi.localIP().toString().c_str(), HOSTNAME, WiFi.RSSI(), CONSOLE_PORT, PANEL_PORT, OTA_PORT);
       if (!g_mdns) {
         g_mdns = MDNS.begin(HOSTNAME);
         if (g_mdns) {
@@ -131,13 +172,17 @@ void net_loop() {
       }
       if (!g_otaReady) ota_setup();
       g_server.begin();
+      g_pserver.begin();
+      g_pserver.setNoDelay(true);
       g_server.setNoDelay(true);
     } else {
       Con.println("[NET] WiFi perdida: reconectando");
     }
   }
-  if (!up) return;
+  if (!up) { g_pOn = false; return; }
   ArduinoOTA.handle();
+
+  panel_console_loop();
 
   // Un solo cliente de consola: el nuevo sustituye al anterior
   WiFiClient nc = g_server.accept();
@@ -151,15 +196,26 @@ void net_loop() {
   }
 }
 
+// ---------------------------------------------------------------- consola del panel
+void panelcon_from_panel(const uint8_t *d, size_t n) {
+  if (g_pOn && g_pOut && n) xStreamBufferSend(g_pOut, d, n, 0);   // lleno: se pierde (no se espera)
+}
+
+size_t panelcon_to_panel(uint8_t *d, size_t max) {
+  return (g_pOn && g_pIn) ? xStreamBufferReceive(g_pIn, d, max, 0) : 0;
+}
+
+bool panelcon_client() { return g_pOn; }
+
 bool net_connected() { return g_connected; }
 bool net_ota_active() { return g_otaActive; }
 
 void net_print_status() {
   if (!g_haveCreds) { Con.println("[NET] sin WiFi configurada ('W<red>|<clave>')"); return; }
   if (!g_connected) { Con.printf("[NET] conectando a \"%s\" (estado %d)\n", g_ssid.c_str(), (int)WiFi.status()); return; }
-  Con.printf("[NET] \"%s\" %s (%s.local) RSSI %d dBm, consola %s\n", g_ssid.c_str(),
+  Con.printf("[NET] \"%s\" %s (%s.local) RSSI %d dBm, consola %s, consola del panel %s\n", g_ssid.c_str(),
              WiFi.localIP().toString().c_str(), HOSTNAME, WiFi.RSSI(),
-             (g_client && g_client.connected()) ? "conectada" : "libre");
+             (g_client && g_client.connected()) ? "conectada" : "libre", g_pOn ? "conectada" : "libre");
 }
 
 void net_set_wifi(Preferences &prefs, const String &arg) {

@@ -82,6 +82,8 @@ enum Cmd : uint8_t {
   CMD_TONE   = 0x03,   // [Hz lo, Hz hi, ms lo, ms hi]
   CMD_SET    = 0x04,   // [clave Set, valor]
   CMD_OTA    = 0x05,   // [PIN: 6 cifras ASCII] entra en modo actualización por BLE; sin datos: sale (reinicia)
+  CMD_CON    = 0x06,   // [salida de la consola del panel, 0-29 bytes]. La lectura siguiente devuelve un bloque
+                       // de consola (packCon) en vez del de estado: lo tecleado en el PC para el panel
   // 0x10-0x1F almacenamiento (historial, ajustes, trazas) · 0x20-0x2F telemetría (Home Assistant): por definir
 };
 
@@ -110,6 +112,24 @@ struct Command {
 // Empaqueta [cmd][len][datos][crc]; devuelve los bytes escritos (0 si no cabe)
 size_t buildCommand(uint8_t cmd, const uint8_t* data, uint8_t len, uint8_t* out, size_t outMax);
 bool parseCommand(const uint8_t* in, size_t n, Command& c);
+
+// ------------------------------------------------------------------------------------------- consola del panel
+// La consola del panel viaja por el coprocesador hasta el PC (TCP). El panel manda su salida con CMD_CON y lee
+// a continuación un bloque de consola, del mismo tamaño que el de estado y con otra marca en el byte 0:
+//   [CON_MAGIC][flags][len][datos: hasta CON_DATA_MAX][relleno 0][crc]
+// flags: CON_CLIENT = hay un PC conectado (si no, el panel no manda su salida).
+constexpr uint8_t CON_MAGIC    = 0xC1;   // nunca coincide con VERSION: el panel distingue los dos bloques
+constexpr size_t CON_DATA_MAX  = STATUS_LEN - 4;
+enum : uint8_t { CON_CLIENT = 0x01 };
+
+struct ConBlock {
+  uint8_t flags = 0;
+  uint8_t len   = 0;
+  uint8_t data[CON_DATA_MAX] = {0};
+};
+
+void packCon(const ConBlock& c, uint8_t out[STATUS_LEN]);
+bool unpackCon(const uint8_t* in, size_t n, ConBlock& c);   // false si no es un bloque de consola válido
 
 // Patrones de pitido: pasos de tono (Hz, ms sonando, ms de silencio). Hz = 0: silencio.
 struct BeepStep { uint16_t hz; uint16_t onMs; uint16_t offMs; };

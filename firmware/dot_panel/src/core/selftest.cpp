@@ -938,6 +938,29 @@ void testCopro() {
   check(!copro::unpackStatus(ff, sizeof(ff), r) && !copro::unpackStatus(zz, sizeof(zz), r) &&
         !copro::unpackStatus(b, 10, r), "Copro: bus sin coprocesador (todo 0xFF / 0x00) o trama corta -> nada");
 
+  // Bloque de consola: ida y vuelta, y no se confunde con el de estado
+  {
+    copro::ConBlock cb;
+    cb.flags = copro::CON_CLIENT;
+    const char* txt = "k\nT\n";
+    cb.len = 4;
+    memcpy(cb.data, txt, 4);
+    uint8_t cbuf[copro::STATUS_LEN];
+    copro::packCon(cb, cbuf);
+    copro::ConBlock cr;
+    copro::Status sr;
+    check(copro::unpackCon(cbuf, sizeof(cbuf), cr) && cr.flags == copro::CON_CLIENT && cr.len == 4 &&
+              memcmp(cr.data, txt, 4) == 0 && !copro::unpackStatus(cbuf, sizeof(cbuf), sr),
+          "Copro: bloque de consola, ida y vuelta (no pasa por bloque de estado)");
+    copro::packStatus(s, cbuf);
+    check(!copro::unpackCon(cbuf, sizeof(cbuf), cr) && !copro::unpackCon(ff, sizeof(ff), cr),
+          "Copro: un bloque de estado o el bus vacio no pasan por bloque de consola");
+    cb.len = 200;   // demasiado largo: se recorta a CON_DATA_MAX
+    copro::packCon(cb, cbuf);
+    check(copro::unpackCon(cbuf, sizeof(cbuf), cr) && cr.len == copro::CON_DATA_MAX,
+          "Copro: bloque de consola, longitud recortada a CON_DATA_MAX");
+  }
+
   // Sucesos: la primera lectura solo sincroniza; luego, diferencias con vuelta de los contadores
   copro::InputTracker in;
   copro::KnobEvents ev[2];

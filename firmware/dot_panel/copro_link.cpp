@@ -6,6 +6,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "i2c.h"
+#include "panel_console.h"
 
 extern DEV_I2C_Port handle;   // el bus del táctil y del expansor (i2c.cpp)
 
@@ -48,6 +49,31 @@ bool attach() {
   return i2c_master_bus_add_device(handle.bus, &cfg, &g_dev) == ESP_OK;
 }
 
+// Consola del panel por el coprocesador (panel_console.h). Sin PC conectado, solo pregunta cada CON_POLL_MS si
+// hay uno; con PC, en cada ciclo manda hasta CON_CHUNKS trozos de salida (~5,8 KB/s) y recoge lo tecleado.
+constexpr uint32_t CON_POLL_MS = 250;
+constexpr int CON_CHUNKS       = 4;
+
+void console_exchange() {
+  static uint32_t last = 0;
+  if (!Con.remote() && millis() - last < CON_POLL_MS) return;
+  last = millis();
+  uint8_t chunk[copro::CMD_PAYLOAD];
+  uint8_t frame[copro::CMD_MAX];
+  for (int i = 0; i < CON_CHUNKS; i++) {
+    const size_t n = Con.remote() ? Con.takeOut(chunk, sizeof(chunk)) : 0;
+    const size_t len = copro::buildCommand(copro::CMD_CON, chunk, (uint8_t)n, frame, sizeof(frame));
+    if (!len || i2c_master_transmit(g_dev, frame, len, TIMEOUT_MS) != ESP_OK) return;
+    if (!Con.pendingOut()) break;
+  }
+  uint8_t b[copro::STATUS_LEN];
+  if (i2c_master_receive(g_dev, b, sizeof(b), TIMEOUT_MS) != ESP_OK) return;
+  copro::ConBlock cb;
+  if (!copro::unpackCon(b, sizeof(b), cb)) return;   // coprocesador sin consola (firmware viejo): nada
+  Con.setRemote(cb.flags & copro::CON_CLIENT);
+  if (cb.len) Con.putIn(cb.data, cb.len);
+}
+
 void lost() {
   g_lastSession = 0;
   bool was;
@@ -56,7 +82,8 @@ void lost() {
   g_info.present = false;
   portEXIT_CRITICAL(&g_mux);
   g_in.reset();
-  if (was) Serial.println("[COP] coprocesador perdido");
+  Con.setRemote(false);
+  if (was) Con.println("[COP] coprocesador perdido");
 }
 
 void link_task(void*) {
@@ -138,14 +165,16 @@ void link_task(void*) {
 
     if (!announced) {
       announced = true;
-      Serial.printf("[COP] coprocesador en 0x%02X (sesion %02X, lectura %lu us)\n", copro::I2C_ADDR, s.session,
+      Con.printf("[COP] coprocesador en 0x%02X (sesion %02X, lectura %lu us)\n", copro::I2C_ADDR, s.session,
                     (unsigned long)us);
     }
     if (g_trace && got)
       for (int i = 0; i < 2; i++)
         if (ev[i].any())
-          Serial.printf("[COP] %s: giro %+d pulsa %u clic %u doble %u larga %u\n", i ? "Accion " : "Ajustes",
+          Con.printf("[COP] %s: giro %+d pulsa %u clic %u doble %u larga %u\n", i ? "Accion " : "Ajustes",
                         ev[i].turn, ev[i].press, ev[i].click, ev[i].dbl, ev[i].hold);
+
+    console_exchange();
   }
 }
 

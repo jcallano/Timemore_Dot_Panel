@@ -1,5 +1,6 @@
 // Red del coprocesador: WiFi (cliente), consola por TCP y actualización por WiFi (ArduinoOTA).
 //
+// - La consola del panel llega por I2C y sale por el puerto 2323 (tools/consola.ps1 -Panel).
 // - La consola Con escribe a la vez en el USB y en el cliente TCP conectado (puerto 23), y lee de los dos:
 //   las mismas órdenes de una letra que por el puerto serie. Desde el PC: tools/consola.ps1.
 // - El firmware se sube por WiFi con tools/subir_copro.ps1 (espota del core, puerto 3232, con clave).
@@ -30,6 +31,12 @@ bool net_ota_active();                             // subiendo un firmware por W
 void net_print_status();
 void net_set_wifi(Preferences &prefs, const String &arg);       // "red|clave" (vacío: borra y desconecta)
 void net_set_ota_pass(Preferences &prefs, const String &pass);  // clave de la subida por WiFi
+
+// Consola del panel por el puerto 2323 (el panel la manda por I2C con CMD_CON; ver copro_protocol.h).
+// Las llaman los callbacks del esclavo I2C: no bloquean.
+void panelcon_from_panel(const uint8_t *d, size_t n);   // salida del panel -> PC (si hay PC conectado)
+size_t panelcon_to_panel(uint8_t *d, size_t max);        // lo tecleado en el PC -> panel
+bool panelcon_client();                                  // hay un PC conectado a la consola del panel
 
 // Definida en copro.ino: suelta el esclavo I2C en el hueco entre dos lecturas del panel y reinicia. Si el
 // coprocesador se reinicia a mitad de una lectura, el maestro I2C del panel se queda colgado (táctil incluido)

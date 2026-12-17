@@ -1,19 +1,24 @@
-# Consola del coprocesador por WiFi (TCP, puerto 23): lo mismo que su puerto serie, sin cable.
+# Consola por WiFi (TCP): la del coprocesador (puerto 23) o, con -Panel, la del panel a través del coprocesador
+# (puerto 2323). Lo mismo que sus puertos serie, sin cable.
 #
 #   powershell -ExecutionPolicy Bypass -File tools\consola.ps1                    interactiva (Ctrl+C para salir)
 #   powershell -ExecutionPolicy Bypass -File tools\consola.ps1 -Orden s -Seg 2    manda una orden y escucha N s
 #   powershell -ExecutionPolicy Bypass -File tools\consola.ps1 -Seg 30            solo escucha N s
 #   ... -Dir 192.168.1.50                                                        sin mDNS
+#   ... -Panel                                                                   la consola del panel (orden k, T, C...)
+# La captura de pantalla del panel (D) solo sale por su USB.
 #
 # En modo interactivo cada línea que escribas se manda tal cual (con salto de línea): 's', 'k', 'V50'...
 param(
   [string]$Dir = 'dotcopro.local',
   [int]$Puerto = 23,
+  [switch]$Panel,
   [string]$Orden = '',
   [double]$Seg = 0
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Panel) { $Puerto = 2323 }
 $c = New-Object System.Net.Sockets.TcpClient
 try { $c.Connect($Dir, $Puerto) } catch { throw "no conecto con ${Dir}:$Puerto (¿WiFi del coprocesador? usa -Dir <ip>)" }
 $c.NoDelay = $true
